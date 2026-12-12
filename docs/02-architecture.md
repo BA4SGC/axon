@@ -116,7 +116,7 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 │   ├── axon-core/                # L3: 引擎内核、ACL、Relay/LAN 双路径独立会话热切、加密 SQLite 与 msg_id 去重（已落地）
 │   ├── axon-svc-im/              # L4: 好友、安全码、单聊、成对群聊与回执（已落地）；文件传输（Phase 6）
 │   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁、OpenCode ACP/CLI 与 Fail-Closed 审批（已落地）
-│   └── axon-sdk-ffi/             # L5: 稳定 C ABI + cbindgen 生成 axon.h（Phase 4）
+│   └── axon-sdk-ffi/             # L5: 稳定 C ABI (libaxon.so/.a / axon.dll/.lib) + cbindgen 生成 axon.h（已落地）
 ├── apps/
 │   ├── axon-relay/               # L6: 云中继二进制 (axon-relay，含 SQLite 持久化并已部署云端验证)
 │   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent + LAN/mDNS 已落地)
@@ -124,11 +124,13 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 │   ├── android/                  # L6: Kotlin + JNI 客户端（Phase 5）
 │   └── desktop/                  # L6: 桌面 GUI 客户端（Phase 6）
 ├── sdk/
-│   ├── include/                  # 生成的 C 头文件 (axon.h，Phase 4)
-│   └── examples/                 # C / Python / Kotlin 接入示例（Phase 4）
+│   ├── include/                  # 自动生成的零注释 C/C++ 头文件 (axon.h，已落地)
+│   └── examples/                 # C11 (c_smoke.c) 与 Python ctypes (python_smoke.py) 接入示例（已落地）
 ├── scripts/
 │   ├── check-layering.sh         # 自动校验 7 层依赖白名单
-│   └── check-no-comments.sh      # 自动校验全仓源码/测试/脚本零注释
+│   ├── check-no-comments.sh      # 自动校验全仓源码/头文件/测试/脚本零注释
+│   ├── gen-sdk-header.sh         # 通过 cbindgen 重新生成 sdk/include/axon.h
+│   └── check-sdk-header.sh       # 自动校验 sdk/include/axon.h 与代码一致
 ├── tests/
 │   └── e2e/                      # 本机拉起 axon-relay + axond + axon 的全链路集成测试（已落地）
 └── fuzz/                         # cargo-fuzz 目标（Phase 6）

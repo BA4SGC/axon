@@ -8,6 +8,7 @@ members = [
     "crates/axon-core",
     "crates/axon-svc-im",
     "crates/axon-svc-remote",
+    "crates/axon-sdk-ffi",
     "apps/axon-relay",
     "apps/axond",
     "apps/axon-cli",
@@ -68,3 +69,4 @@ mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 
 proptest = "1.12"
 tempfile = "3.27"
+cbindgen = "0.29"

@@ -7,8 +7,66 @@ import sys
 import tokenize
 import io
 
-ROOTS = ["crates", "apps", "tests", "scripts", ".github"]
+ROOTS = ["crates", "apps", "tests", "scripts", "sdk", ".github"]
 EXTRA_FILES = ["Cargo.toml", "rust-toolchain.toml"]
+
+def scan_c_like(path, text):
+    violations = []
+    n = len(text)
+    i = 0
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            violations.append((path, line, "C line comment"))
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            violations.append((path, line, "C block comment"))
+            i += 2
+            while i < n:
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == "'":
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        i += 1
+    return violations
 
 def scan_rust(path, text):
     violations = []
@@ -187,6 +245,8 @@ for path in sorted(files):
         content = fh.read()
     if path.endswith(".rs"):
         all_violations.extend(scan_rust(path, content))
+    elif path.endswith((".c", ".h", ".cc", ".cpp", ".hpp")):
+        all_violations.extend(scan_c_like(path, content))
     elif path.endswith(".sh"):
         all_violations.extend(scan_hash_lines(path, content, allow_shebang=True))
     elif path.endswith(".py"):
