@@ -7,8 +7,7 @@ use minicbor::{decode, encode, Decode, Decoder, Encode, Encoder};
 use crate::WireError;
 
 macro_rules! define_id16 {
-    ($name:ident, $doc:literal) => {
-        #[doc = $doc]
+    ($name:ident) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
         pub struct $name(pub [u8; 16]);
 
@@ -92,16 +91,10 @@ macro_rules! define_id16 {
     };
 }
 
-define_id16!(
-    UserId,
-    "128-bit user identifier derived from Ed25519 user root public key."
-);
-define_id16!(
-    DeviceId,
-    "128-bit device identifier derived from Ed25519 device signing public key."
-);
-define_id16!(
-    MsgId,
-    "128-bit globally unique message identifier (UUIDv7)."
-);
-define_id16!(SessionId, "128-bit persistent terminal session identifier.");
+define_id16!(UserId);
+define_id16!(DeviceId);
+define_id16!(MsgId);
+define_id16!(SessionId);
+define_id16!(GroupId);
+define_id16!(TaskId);
+define_id16!(AskId);

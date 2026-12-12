@@ -37,6 +37,12 @@ pub enum CoreError {
     #[error("storage I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("database storage error: {0}")]
+    Storage(String),
+
+    #[error("unknown peer device for offline encryption: {0}")]
+    UnknownPeer(axon_wire::DeviceId),
+
     #[error("serialization error: {0}")]
     Serde(String),
 

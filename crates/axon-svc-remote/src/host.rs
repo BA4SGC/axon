@@ -11,7 +11,7 @@ use axon_wire::{
     TermDetachReq, TermDetachResp, TermListResp, TermMode, TermModeChangeNotify, TermModeChangeReq,
     TermResize, TermSessionInfo,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info};
 use uuid::Uuid;
 
@@ -82,6 +82,7 @@ pub struct RemoteHostService {
     backend: Arc<dyn TerminalBackend>,
     config: RemoteHostConfig,
     sessions: Arc<Mutex<HashMap<SessionId, ManagedSession>>>,
+    takeover_tx: broadcast::Sender<(SessionId, DeviceId)>,
 }
 
 impl RemoteHostService {
@@ -91,11 +92,13 @@ impl RemoteHostService {
 
         let rx = node.register_service(ServiceId::RemoteTerminal);
         let events_rx = node.subscribe_events();
+        let (takeover_tx, _) = broadcast::channel(64);
         let svc = Self {
             node,
             backend,
             config,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            takeover_tx,
         };
 
         svc.adopt_surviving_sessions();
@@ -115,6 +118,10 @@ impl RemoteHostService {
 
     pub fn backend_kind(&self) -> TermBackendKind {
         self.backend.kind()
+    }
+
+    pub fn subscribe_takeovers(&self) -> broadcast::Receiver<(SessionId, DeviceId)> {
+        self.takeover_tx.subscribe()
     }
 
     pub fn set_session_agent_active(&self, session_id: SessionId) -> bool {
@@ -706,6 +713,9 @@ impl RemoteHostService {
                         device = %inc.sender_device_id,
                         "human takeover preempted active AI agent write lock"
                     );
+                    let _ = self
+                        .takeover_tx
+                        .send((req.session_id, inc.sender_device_id));
                 }
                 let resp = TermModeChangeNotify {
                     req_seq: inc.packet.seq,

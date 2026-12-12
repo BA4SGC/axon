@@ -1,6 +1,5 @@
 use std::fmt;
 
-use data_encoding::BASE32_NOPAD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::Zeroizing;
@@ -61,17 +60,19 @@ pub fn compute_safety_code(pub_a: &[u8; 32], pub_b: &[u8; 32]) -> String {
         (pub_b, pub_a)
     };
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"axon-safety-code-v1");
+    hasher.update(b"axon-safety-v1");
     hasher.update(first);
     hasher.update(second);
     let hash = hasher.finalize();
-    let raw = BASE32_NOPAD.encode(&hash.as_bytes()[..15]);
-
-    raw.as_bytes()
-        .chunks(4)
-        .map(|c| std::str::from_utf8(c).unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("-")
+    let bytes = hash.as_bytes();
+    let mut groups = Vec::with_capacity(6);
+    for chunk in bytes[..30].chunks_exact(5) {
+        let mut buf = [0u8; 8];
+        buf[3..8].copy_from_slice(chunk);
+        let val = u64::from_be_bytes(buf) % 100_000;
+        groups.push(format!("{val:05}"));
+    }
+    groups.join("-")
 }
 
 pub struct UserRootKey {

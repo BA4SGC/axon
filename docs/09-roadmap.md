@@ -12,8 +12,8 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 | **Phase -1** | 架构设计与契约冻结 | 完成全套设计文档、ADR、工程规范，关联 GitHub，拍板剩余待确认项 | **已完成** |
 | **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 按需并行 |
 | **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
-| **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **进行中** |
-| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 未开始 |
+| **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 下一阶段 |
 | **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 未开始 |
 | **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、终端、审批卡片） | 未开始 |
 | **Phase 6** | 桌面 GUI、文件传输与安全加固 | 桌面图形端、带流控断点续传文件、全面模糊测试、系统密钥库与安全审计 | 未开始 |
@@ -56,7 +56,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
      - 中继日志与内存中搜不到终端明文；
      - 吊销某设备后，该设备活跃终端 1 分钟内被切断且无法重连。
 
-### Phase 2：离线消息、多用户 IM 与 OpenCode Agent 集成
+### Phase 2：离线消息、多用户 IM 与 OpenCode Agent 集成（已完成验收）
 - **前置门槛**：
   1. 完成并冻结 **[ADR-0005](adr/0005-e2ee-scheme.md)** 中的离线加密方案；
   2. 实机探测本机 `opencode v2.5.1` 的接口形态并写入 `docs/06-remote-and-agent.md` 附录。

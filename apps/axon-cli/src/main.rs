@@ -1,27 +1,30 @@
 #![forbid(unsafe_code)]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use axon_core::{
-    AclPolicy, AxonNode, AxonNodeConfig, DeviceId, DeviceIdentity, DeviceRole, RelayClientConfig,
-    RelayTlsMode, SessionId, UserIdentity,
+    compute_safety_code, AclPolicy, AxonNode, AxonNodeConfig, ContactCard, DeviceId,
+    DeviceIdentity, DeviceRole, GroupId, RelayClientConfig, RelayTlsMode, SessionId, TaskId,
+    UserId, UserIdentity,
 };
+use axon_svc_im::ImService;
 use axon_svc_remote::{
-    AttachMode, AttachedTerminal, ModeChangeAction, RemoteTerminalClient, TermCreateReq,
-    TerminalEvent,
+    AgentClientEvent, AgentEventKind, AgentTaskSubmitReq, AttachMode, AttachedTerminal,
+    ModeChangeAction, RemoteAgentClient, RemoteTerminalClient, TermCreateReq, TerminalEvent,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use data_encoding::HEXLOWER;
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "axon",
-    about = "Axon encrypted communication & remote terminal CLI"
+    about = "Axon encrypted communication, IM, remote terminal, and AI agent CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -48,10 +51,29 @@ enum Commands {
         #[arg(long, help = "Output device bundle TOML path (mode 0600)")]
         out: PathBuf,
     },
+    #[command(about = "Export a signed public contact card TOML for friend pairing")]
+    ExportContact {
+        #[arg(long, help = "Path to device bundle TOML")]
+        identity: PathBuf,
+        #[arg(long, help = "Display name embedded in contact card")]
+        name: String,
+        #[arg(long, help = "Output contact card TOML path")]
+        out: PathBuf,
+    },
     #[command(about = "Remote terminal operations")]
     Term {
         #[command(subcommand)]
         action: TermCommands,
+    },
+    #[command(about = "Encrypted direct and group IM operations")]
+    Im {
+        #[command(subcommand)]
+        action: ImCommands,
+    },
+    #[command(about = "Remote AI agent task and approval operations")]
+    Agent {
+        #[command(subcommand)]
+        action: AgentCommands,
     },
     #[command(about = "Device management and revocation")]
     Device {
@@ -86,6 +108,8 @@ struct ConnectArgs {
     relay_pubkey: Option<String>,
     #[arg(long, help = "One-time invite code for first-time registration")]
     invite: Option<String>,
+    #[arg(long, help = "Optional persistent encrypted SQLite database path")]
+    db: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -153,6 +177,114 @@ enum TermCommands {
 }
 
 #[derive(Debug, Subcommand)]
+enum ImCommands {
+    #[command(about = "Compute deterministic 30-digit safety code with a peer contact card")]
+    SafetyCode {
+        #[arg(long, help = "Path to local device bundle TOML")]
+        identity: PathBuf,
+        #[arg(long, help = "Path to peer contact card TOML")]
+        contact: PathBuf,
+    },
+    #[command(about = "Add a friend from a verified contact card into local encrypted storage")]
+    FriendAdd {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Path to peer contact card TOML")]
+        contact: PathBuf,
+        #[arg(long, help = "Optional override display name")]
+        name: Option<String>,
+    },
+    #[command(about = "Send an end-to-end encrypted direct message (supports offline delivery)")]
+    Send {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(
+            long,
+            help = "Path to recipient contact card TOML (registers if not in DB)"
+        )]
+        contact: Option<PathBuf>,
+        #[arg(long, help = "Recipient UserID (Base32)")]
+        to: Option<String>,
+        #[arg(long, help = "Message text")]
+        text: String,
+    },
+    #[command(about = "Pull offline mailbox and print decrypted local inbox messages")]
+    Inbox {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(
+            long,
+            help = "Optional sender contact card TOML to register before pulling"
+        )]
+        contact: Option<PathBuf>,
+        #[arg(long, default_value_t = 50, help = "Maximum messages to print")]
+        limit: usize,
+    },
+    #[command(about = "Create an end-to-end pairwise encrypted group")]
+    GroupCreate {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Group display name")]
+        name: String,
+        #[arg(
+            long = "member-contact",
+            help = "Member contact card TOML (repeatable)"
+        )]
+        member_contacts: Vec<PathBuf>,
+    },
+    #[command(about = "Send a message to an existing group")]
+    GroupSend {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Target GroupID (Base32)")]
+        group: String,
+        #[arg(long, help = "Message text")]
+        text: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCommands {
+    #[command(about = "List available AI agents registered on a remote host")]
+    List {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Target host DeviceID (Base32)")]
+        host: String,
+    },
+    #[command(about = "Submit an AI agent task and stream output with interactive approvals")]
+    Run {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Target host DeviceID (Base32)")]
+        host: String,
+        #[arg(long, default_value = "opencode-acp", help = "Target agent ID on host")]
+        agent: String,
+        #[arg(long, help = "Prompt instruction for the AI agent")]
+        prompt: String,
+        #[arg(long, help = "Optional workspace directory path on host")]
+        workspace: Option<String>,
+        #[arg(long, help = "Optional bound terminal SessionID (Base32)")]
+        session: Option<String>,
+        #[arg(
+            long,
+            default_value_t = 120,
+            help = "Maximum seconds to wait for task completion"
+        )]
+        timeout_secs: u64,
+    },
+    #[command(about = "Cancel a running AI agent task")]
+    Cancel {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Target host DeviceID (Base32)")]
+        host: String,
+        #[arg(long, help = "Target TaskID (Base32)")]
+        task: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum DeviceCommands {
     #[command(about = "Revoke a lost or compromised device across relay and host(s)")]
     Revoke {
@@ -209,8 +341,11 @@ async fn connect_node(conn: &ConnectArgs) -> Result<AxonNode> {
         relay_cfg.expected_relay_pub_key = Some(parse_hex_32("relay-pubkey", pk)?);
     }
 
+    let mut node_cfg = AxonNodeConfig::new(relay_cfg);
+    node_cfg.storage_path = conn.db.clone();
+
     let acl = AclPolicy::new_default_deny(identity.user_id());
-    let node = AxonNode::start(identity, acl, AxonNodeConfig::new(relay_cfg))?;
+    let node = AxonNode::start(identity, acl, node_cfg)?;
     node.wait_relay_connected(Duration::from_secs(10))
         .await
         .context("connect and authenticate to relay")?;
@@ -256,6 +391,19 @@ async fn main() -> Result<()> {
             println!("  DeviceID : {}", dev.device_id());
             println!("  Role     : {role_wire:?}");
             println!("  File     : {} (mode 0600)", out.display());
+        }
+        Commands::ExportContact {
+            identity,
+            name,
+            out,
+        } => {
+            let dev = DeviceIdentity::load_from_file(&identity)?;
+            let card = dev.export_contact_card(name)?;
+            card.save_to_file(&out)?;
+            println!("Exported verified contact card:");
+            println!("  UserID   : {}", card.user_id);
+            println!("  DeviceID : {}", card.device_id);
+            println!("  File     : {}", out.display());
         }
         Commands::Term { action } => match action {
             TermCommands::List { conn, host } => {
@@ -400,6 +548,241 @@ async fn main() -> Result<()> {
                         .close_session(host_id, attached.session.session_id)
                         .await;
                 }
+                node.shutdown();
+            }
+        },
+        Commands::Im { action } => match action {
+            ImCommands::SafetyCode { identity, contact } => {
+                let dev = DeviceIdentity::load_from_file(&identity)?;
+                let card = ContactCard::load_from_file(&contact)?;
+                let (peer_pub, _) = card.decode_verified()?;
+                let code = compute_safety_code(&dev.user_pub_key, &peer_pub);
+                println!("Safety code with {} ({}):", card.display_name, card.user_id);
+                println!("  {code}");
+            }
+            ImCommands::FriendAdd {
+                conn,
+                contact,
+                name,
+            } => {
+                let node = connect_node(&conn).await?;
+                let im = ImService::start(node.clone())?;
+                let card = ContactCard::load_from_file(&contact)?;
+                let (peer_pub, cert) = card.decode_verified()?;
+                let display = name.unwrap_or(card.display_name);
+                let added = im.add_friend_contact(peer_pub, cert, display, None)?;
+                let code = im.safety_code_with(&added.user_pub_key);
+                println!(
+                    "Added friend {} ({})",
+                    added.display_name, added.user_id_b32
+                );
+                println!("  Safety code: {code}");
+                node.shutdown();
+            }
+            ImCommands::Send {
+                conn,
+                contact,
+                to,
+                text,
+            } => {
+                let node = connect_node(&conn).await?;
+                let im = ImService::start(node.clone())?;
+                let target_user: UserId = if let Some(card_path) = contact {
+                    let card = ContactCard::load_from_file(&card_path)?;
+                    let (peer_pub, cert) = card.decode_verified()?;
+                    let uid = cert.user_id;
+                    im.add_friend_contact(peer_pub, cert, card.display_name, None)?;
+                    uid
+                } else {
+                    to.ok_or_else(|| anyhow!("either --contact or --to must be specified"))?
+                        .parse()
+                        .context("parse target UserID")?
+                };
+                let msg_id = im.send_direct_text(target_user, text, None)?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                println!("Sent encrypted DM msg_id={msg_id} to {target_user}");
+                node.shutdown();
+            }
+            ImCommands::Inbox {
+                conn,
+                contact,
+                limit,
+            } => {
+                let node = connect_node(&conn).await?;
+                let im = ImService::start(node.clone())?;
+                if let Some(card_path) = contact {
+                    let card = ContactCard::load_from_file(&card_path)?;
+                    let (peer_pub, cert) = card.decode_verified()?;
+                    im.add_friend_contact(peer_pub, cert, card.display_name, None)?;
+                }
+                let pulled = node.drain_mailbox(Duration::from_secs(5)).await?;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let msgs = im.list_messages(None, limit)?;
+                println!(
+                    "Pulled {pulled} offline frame(s); {} local message(s):",
+                    msgs.len()
+                );
+                for m in msgs {
+                    println!(
+                        "  [{}] from={} group={:?} text={}",
+                        m.msg_id.short_id(),
+                        m.sender_user_id,
+                        m.group_id,
+                        m.text
+                    );
+                }
+                node.shutdown();
+            }
+            ImCommands::GroupCreate {
+                conn,
+                name,
+                member_contacts,
+            } => {
+                let node = connect_node(&conn).await?;
+                let im = ImService::start(node.clone())?;
+                let mut member_ids = Vec::new();
+                for path in member_contacts {
+                    let card = ContactCard::load_from_file(&path)?;
+                    let (peer_pub, cert) = card.decode_verified()?;
+                    let uid = cert.user_id;
+                    im.add_friend_contact(peer_pub, cert, card.display_name, None)?;
+                    member_ids.push(uid);
+                }
+                let group = im.create_group(name, member_ids)?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                println!("Created group {} ({})", group.group_id_b32, group.name);
+                node.shutdown();
+            }
+            ImCommands::GroupSend { conn, group, text } => {
+                let node = connect_node(&conn).await?;
+                let im = ImService::start(node.clone())?;
+                let gid: GroupId = group.parse().context("parse GroupID")?;
+                let msg_id = im.send_group_text(gid, text, None)?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                println!("Sent group message msg_id={msg_id} to group {gid}");
+                node.shutdown();
+            }
+        },
+        Commands::Agent { action } => match action {
+            AgentCommands::List { conn, host } => {
+                let host_id: DeviceId = host.parse().context("parse host DeviceID")?;
+                let node = connect_node(&conn).await?;
+                let client = RemoteAgentClient::new(node.clone());
+                let agents = client.list_agents(host_id).await?;
+                for a in agents {
+                    println!(
+                        "{}  name=\"{}\"  version={}  available={}  active={}",
+                        a.agent_id, a.name, a.version, a.available, a.active_tasks
+                    );
+                }
+                node.shutdown();
+            }
+            AgentCommands::Run {
+                conn,
+                host,
+                agent,
+                prompt,
+                workspace,
+                session,
+                timeout_secs,
+            } => {
+                let host_id: DeviceId = host.parse().context("parse host DeviceID")?;
+                let session_id = match session {
+                    Some(s) => Some(s.parse::<SessionId>().context("parse SessionID")?),
+                    None => None,
+                };
+                let node = connect_node(&conn).await?;
+                let client = RemoteAgentClient::new(node.clone());
+                let mut events = client.subscribe();
+                let task_id = TaskId::from_bytes(*Uuid::now_v7().as_bytes());
+                let resp = client
+                    .submit_task(
+                        host_id,
+                        AgentTaskSubmitReq {
+                            task_id,
+                            agent_id: agent,
+                            prompt,
+                            workspace,
+                            session_id,
+                            model: None,
+                        },
+                    )
+                    .await?;
+                eprintln!(
+                    "[axon-agent] Task {} accepted={}",
+                    resp.task_id, resp.accepted
+                );
+
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+                while tokio::time::Instant::now() < deadline {
+                    let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    match tokio::time::timeout(rem, events.recv()).await {
+                        Ok(Ok(AgentClientEvent::StreamEvent(ev))) if ev.task_id == task_id => {
+                            let kind = AgentEventKind::try_from_u8(ev.kind).ok();
+                            match kind {
+                                Some(AgentEventKind::TextDelta) => {
+                                    print!("{}", ev.text);
+                                    let _ = std::io::stdout().flush();
+                                }
+                                Some(AgentEventKind::ThoughtDelta) => {
+                                    eprintln!("[thought] {}", ev.text);
+                                }
+                                Some(AgentEventKind::ToolCall) => {
+                                    eprintln!("[tool:call {:?}] {}", ev.tool_name, ev.text);
+                                }
+                                Some(AgentEventKind::ToolResult) => {
+                                    eprintln!("[tool:result {:?}] {}", ev.tool_name, ev.text);
+                                }
+                                Some(AgentEventKind::Completed) => {
+                                    eprintln!("\n[axon-agent] Completed: {}", ev.text);
+                                    break;
+                                }
+                                Some(AgentEventKind::Failed)
+                                | Some(AgentEventKind::Cancelled)
+                                | Some(AgentEventKind::PausedByTakeover) => {
+                                    eprintln!("\n[axon-agent] Ended ({kind:?}): {}", ev.text);
+                                    break;
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(Ok(AgentClientEvent::PromptAsk(ask))) if ask.task_id == task_id => {
+                            eprintln!(
+                                "\n[APPROVAL REQUIRED] risk={} timeout={}s\n  Title : {}\n  Detail: {}",
+                                ask.risk_level, ask.timeout_sec, ask.title, ask.detail
+                            );
+                            for (idx, opt) in ask.options.iter().enumerate() {
+                                eprintln!("  [{}] {} ({})", idx + 1, opt.label, opt.option_id);
+                            }
+                            eprint!("Choose option number (default reject): ");
+                            let _ = std::io::stderr().flush();
+                            let mut line = String::new();
+                            let _ = std::io::stdin().lock().read_line(&mut line);
+                            let chosen = line
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|n| n.checked_sub(1))
+                                .and_then(|i| ask.options.get(i))
+                                .map(|o| o.option_id.clone())
+                                .unwrap_or_else(|| "reject_once".to_string());
+                            let _ = client
+                                .reply_prompt(host_id, ask.ask_id, task_id, chosen, None)
+                                .await;
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) | Err(_) => break,
+                    }
+                }
+                node.shutdown();
+            }
+            AgentCommands::Cancel { conn, host, task } => {
+                let host_id: DeviceId = host.parse().context("parse host DeviceID")?;
+                let task_id: TaskId = task.parse().context("parse TaskID")?;
+                let node = connect_node(&conn).await?;
+                let client = RemoteAgentClient::new(node.clone());
+                let cancelled = client.cancel_task(host_id, task_id).await?;
+                println!("Task {task_id} cancelled={cancelled}");
                 node.shutdown();
             }
         },

@@ -8,7 +8,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use axon_core::{
     AclPolicy, AxonNode, AxonNodeConfig, DeviceIdentity, RelayClientConfig, RelayTlsMode,
 };
-use axon_svc_remote::{BackendPreference, RemoteHostConfig, RemoteHostService};
+use axon_svc_remote::{
+    AgentHostConfig, AgentHostService, BackendPreference, RemoteHostConfig, RemoteHostService,
+};
 use clap::{Parser, ValueEnum};
 use data_encoding::HEXLOWER;
 use tracing::info;
@@ -23,7 +25,7 @@ enum BackendArg {
 #[derive(Debug, Parser)]
 #[command(
     name = "axond",
-    about = "Axon host daemon (persistent remote terminal host with default-deny ACL)"
+    about = "Axon host daemon (persistent remote terminal and AI agent host with default-deny ACL)"
 )]
 struct Args {
     #[arg(long, help = "Path to device identity TOML bundle")]
@@ -52,6 +54,25 @@ struct Args {
 
     #[arg(long, help = "One-time invite code for first-time user registration")]
     invite: Option<String>,
+
+    #[arg(
+        long,
+        help = "Persistent local data directory for encrypted SQLite state"
+    )]
+    data_dir: Option<PathBuf>,
+
+    #[arg(
+        long = "workspace-allow",
+        help = "Allowed workspace directory for AI agent tasks (repeatable)"
+    )]
+    allowed_workspaces: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        default_value_t = 60,
+        help = "Fail-closed timeout seconds for agent approval prompts"
+    )]
+    prompt_timeout_secs: u32,
 
     #[arg(
         long,
@@ -153,8 +174,11 @@ async fn main() -> Result<()> {
         relay_cfg.expected_relay_pub_key = Some(parse_hex_32("relay-pubkey", pk_hex)?);
     }
 
+    let mut node_cfg = AxonNodeConfig::new(relay_cfg);
+    node_cfg.storage_path = args.data_dir.as_ref().map(|d| d.join("axond.db"));
+
     let acl = AclPolicy::new_default_deny(identity.user_id());
-    let node = AxonNode::start(Arc::clone(&identity), acl, AxonNodeConfig::new(relay_cfg))?;
+    let node = AxonNode::start(Arc::clone(&identity), acl, node_cfg)?;
 
     let backend_pref = match args.backend {
         BackendArg::Tmux => BackendPreference::TmuxPreferred,
@@ -169,11 +193,20 @@ async fn main() -> Result<()> {
         },
     );
 
+    let _agent_svc = AgentHostService::start(
+        node.clone(),
+        AgentHostConfig {
+            allowed_workspaces: args.allowed_workspaces,
+            default_prompt_timeout_sec: args.prompt_timeout_secs,
+        },
+        Some(host_svc.clone()),
+    );
+
     info!(
         user_id = %node.user_id(),
         device_id = %node.device_id(),
         backend = ?host_svc.backend_kind(),
-        "axond started; connecting to relay..."
+        "axond started (RemoteTerminal + RemoteAgent); connecting to relay..."
     );
 
     if let Err(e) = node.wait_relay_connected(Duration::from_secs(15)).await {

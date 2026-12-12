@@ -11,6 +11,7 @@ axon-crypto.workspace = true
 axon-transport.workspace = true
 axon-wire.workspace = true
 data-encoding.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -18,3 +19,6 @@ toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

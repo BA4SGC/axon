@@ -2,12 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use axon_wire::{
-    relay_challenge_signing_bytes, DeviceId, DeviceRevocation, RelayAuth, RelayAuthStatus,
-    RelayChallenge, RelayRevokeStatus, RouteUnicast, UserId, RELAY_MAX_FRAME_PAYLOAD,
+    relay_challenge_signing_bytes, DeviceId, DeviceRevocation, MsgId, Priority, RelayAuth,
+    RelayAuthStatus, RelayChallenge, RelayRevokeStatus, RouteUnicast, UserId,
+    RELAY_MAX_FRAME_PAYLOAD,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use zeroize::Zeroizing;
 
+use crate::mailbox::{MailboxQuota, OfflineMailbox, StoredMailboxItem};
 use crate::rate_limit::TokenBucket;
 use crate::verify::{verify_client_auth_sig, verify_device_cert, verify_revocation_sig};
 use crate::RelayCoreError;
@@ -69,6 +71,7 @@ pub struct QuotaTemplate {
     pub max_devices: usize,
     pub p3_rate_limit_bps: u32,
     pub max_frame_payload: u32,
+    pub mailbox: MailboxQuota,
 }
 
 impl Default for QuotaTemplate {
@@ -77,6 +80,7 @@ impl Default for QuotaTemplate {
             max_devices: 10,
             p3_rate_limit_bps: 120_000,
             max_frame_payload: RELAY_MAX_FRAME_PAYLOAD as u32,
+            mailbox: MailboxQuota::default(),
         }
     }
 }
@@ -104,6 +108,9 @@ pub struct RelayMetrics {
     pub frames_dropped_rate_limited: u64,
     pub spoofed_source_disconnects: u64,
     pub revocations_applied: u64,
+    pub mailbox_stored: u64,
+    pub mailbox_delivered: u64,
+    pub mailbox_acked: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +118,7 @@ pub struct AuthOutcome {
     pub user_id: UserId,
     pub device_id: DeviceId,
     pub quota: QuotaTemplate,
+    pub newly_registered: bool,
 }
 
 pub struct RelayState {
@@ -118,6 +126,7 @@ pub struct RelayState {
     invites: HashMap<String, InviteSpec>,
     users: HashMap<UserId, RegisteredUser>,
     device_to_user: HashMap<DeviceId, UserId>,
+    mailbox: OfflineMailbox,
     pub metrics: RelayMetrics,
 }
 
@@ -128,8 +137,35 @@ impl RelayState {
             invites: HashMap::new(),
             users: HashMap::new(),
             device_to_user: HashMap::new(),
+            mailbox: OfflineMailbox::new(),
             metrics: RelayMetrics::default(),
         }
+    }
+
+    pub fn restore_user(
+        &mut self,
+        user_id: UserId,
+        user_pub_key: [u8; 32],
+        quota: QuotaTemplate,
+        last_revoke_seq: u64,
+        revoked_devices: HashSet<DeviceId>,
+    ) {
+        let p3_cap = (quota.p3_rate_limit_bps as f64).max(32_768.0);
+        self.users.insert(
+            user_id,
+            RegisteredUser {
+                user_pub_key,
+                quota,
+                online_devices: HashSet::new(),
+                revoked_devices,
+                last_revoke_seq,
+                p3_bucket: TokenBucket::new(p3_cap, quota.p3_rate_limit_bps as f64),
+            },
+        );
+    }
+
+    pub fn restore_mailbox_item(&mut self, item: StoredMailboxItem) {
+        self.mailbox.load_item(item);
     }
 
     pub fn relay_pub_key(&self) -> [u8; 32] {
@@ -219,6 +255,7 @@ impl RelayState {
                 user_id,
                 device_id,
                 quota: user.quota,
+                newly_registered: false,
             });
         }
 
@@ -267,6 +304,7 @@ impl RelayState {
             user_id,
             device_id,
             quota,
+            newly_registered: true,
         })
     }
 
@@ -346,6 +384,7 @@ impl RelayState {
         user.last_revoke_seq = rev.seq;
         user.revoked_devices.insert(rev.revoked_device_id);
         user.online_devices.remove(&rev.revoked_device_id);
+        self.mailbox.purge_device(rev.revoked_device_id);
         self.metrics.revocations_applied += 1;
 
         Ok(rev.revoked_device_id)
@@ -356,6 +395,70 @@ impl RelayState {
             .get(&user_id)
             .map(|u| u.revoked_devices.contains(&device_id))
             .unwrap_or(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_offline_frame(
+        &mut self,
+        sender_user_id: UserId,
+        target_device_id: DeviceId,
+        msg_id: MsgId,
+        priority: Priority,
+        raw_route_payload: Vec<u8>,
+        ttl_sec: u32,
+        now_unix: u64,
+    ) -> Result<StoredMailboxItem, RelayCoreError> {
+        let quota_user_id = self
+            .device_to_user
+            .get(&target_device_id)
+            .copied()
+            .unwrap_or(sender_user_id);
+        let quota = self
+            .users
+            .get(&quota_user_id)
+            .map(|u| u.quota.mailbox)
+            .unwrap_or_default();
+        let item = self.mailbox.store(
+            quota_user_id,
+            target_device_id,
+            msg_id,
+            priority,
+            raw_route_payload,
+            ttl_sec,
+            now_unix,
+            quota,
+        )?;
+        self.metrics.mailbox_stored += 1;
+        Ok(item)
+    }
+
+    pub fn pull_mailbox(
+        &mut self,
+        target_device_id: DeviceId,
+        after_seq: Option<u64>,
+        limit: u32,
+        now_unix: u64,
+    ) -> (Vec<StoredMailboxItem>, bool, u64, u32) {
+        let res = self
+            .mailbox
+            .pull(target_device_id, after_seq, limit, now_unix);
+        self.metrics.mailbox_delivered += res.0.len() as u64;
+        res
+    }
+
+    pub fn ack_mailbox(
+        &mut self,
+        target_device_id: DeviceId,
+        msg_ids: &[MsgId],
+        now_unix: u64,
+    ) -> (u32, u32) {
+        let res = self.mailbox.ack(target_device_id, msg_ids, now_unix);
+        self.metrics.mailbox_acked += res.0 as u64;
+        res
+    }
+
+    pub fn pending_mailbox_count(&mut self, target_device_id: DeviceId, now_unix: u64) -> u32 {
+        self.mailbox.pending_count(target_device_id, now_unix)
     }
 }
 

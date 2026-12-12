@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,10 +12,10 @@ use axon_relay_core::{
 use axon_wire::cbor::{decode_cbor, encode_cbor};
 use axon_wire::{
     decode_ping_token, encode_ping_token, DeviceId, DeviceRevocation, FrameFlags, FrameType,
-    GoAway, GoAwayReason, OuterFrame, OuterHeader, Priority, RelayAuth, RelayAuthResp,
-    RelayAuthStatus, RelayHello, RelayReceipt, RelayReceiptStatus, RelayRevokeResp,
-    RelayRevokeStatus, RouteUnicast, UserId, WireError, OUTER_HEADER_LEN, PROTOCOL_VERSION,
-    RELAY_MAX_FRAME_PAYLOAD,
+    GoAway, GoAwayReason, MailboxAck, MailboxAckResp, MailboxPull, MailboxPullDone, OuterFrame,
+    OuterHeader, Priority, RelayAuth, RelayAuthResp, RelayAuthStatus, RelayHello, RelayReceipt,
+    RelayReceiptStatus, RelayRevokeResp, RelayRevokeStatus, RouteUnicast, UserId, WireError,
+    OUTER_HEADER_LEN, PROTOCOL_VERSION, RELAY_MAX_FRAME_PAYLOAD,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
@@ -26,18 +27,17 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 use x509_parser::prelude::FromDer;
 
+use crate::persist::RelayPersistence;
+
 #[derive(Debug, Clone)]
 pub struct RelayServerConfig {
     pub listen_addr: SocketAddr,
-
     pub identity_seed: Option<[u8; 32]>,
-
     pub tls_cert_pem: Option<Vec<u8>>,
     pub tls_key_pem: Option<Vec<u8>>,
-
     pub self_signed_sans: Vec<String>,
-
     pub invites: Vec<(String, u32, QuotaTemplate)>,
+    pub persistence_db_path: Option<PathBuf>,
 }
 
 impl Default for RelayServerConfig {
@@ -49,6 +49,7 @@ impl Default for RelayServerConfig {
             tls_key_pem: None,
             self_signed_sans: vec!["localhost".to_string(), "127.0.0.1".to_string()],
             invites: Vec::new(),
+            persistence_db_path: None,
         }
     }
 }
@@ -136,6 +137,7 @@ impl OutboundPeer {
 
 struct SharedRelay {
     state: Arc<Mutex<RelayState>>,
+    persist: Option<Mutex<RelayPersistence>>,
     peers: Mutex<HashMap<DeviceId, Arc<OutboundPeer>>>,
     ip_buckets: Mutex<HashMap<std::net::IpAddr, TokenBucket>>,
     next_conn_id: std::sync::atomic::AtomicU64,
@@ -216,6 +218,14 @@ pub async fn start_relay_server(config: RelayServerConfig) -> Result<RunningRela
     let relay_pub_key = identity.public_key_bytes();
 
     let mut relay_state = RelayState::new(identity);
+    let persist = match &config.persistence_db_path {
+        Some(path) => {
+            let db = RelayPersistence::open(path)?;
+            db.load_into(&mut relay_state, unix_now())?;
+            Some(Mutex::new(db))
+        }
+        None => None,
+    };
     for (code, uses, quota) in config.invites {
         relay_state.add_invite(code, quota, uses);
     }
@@ -266,6 +276,7 @@ pub async fn start_relay_server(config: RelayServerConfig) -> Result<RunningRela
 
     let shared = Arc::new(SharedRelay {
         state: Arc::clone(&state),
+        persist,
         peers: Mutex::new(HashMap::new()),
         ip_buckets: Mutex::new(HashMap::new()),
         next_conn_id: std::sync::atomic::AtomicU64::new(1),
@@ -446,6 +457,20 @@ async fn handle_connection(
         Err(e) => return Err(e.into()),
     };
 
+    if outcome.newly_registered {
+        if let Some(ref db_lock) = shared.persist {
+            if let Ok(db) = db_lock.lock() {
+                db.save_user(outcome.user_id, &auth.user_pub_key, outcome.quota);
+            }
+        }
+    }
+
+    let pending_mailbox_count = shared
+        .state
+        .lock()
+        .map(|mut s| s.pending_mailbox_count(outcome.device_id, unix_now()))
+        .unwrap_or(0);
+
     let effective_max = (outcome.quota.max_frame_payload as usize)
         .min(hello.max_frame_payload as usize)
         .clamp(1024, RELAY_MAX_FRAME_PAYLOAD);
@@ -454,7 +479,7 @@ async fn handle_connection(
         status: RelayAuthStatus::Ok.as_u16(),
         effective_max_frame_payload: effective_max as u32,
         p3_rate_limit_bps: outcome.quota.p3_rate_limit_bps,
-        pending_mailbox_count: 0,
+        pending_mailbox_count,
         message: None,
     };
     let resp_frame = OuterFrame::new(
@@ -627,6 +652,47 @@ async fn run_authenticated_session(
                             }
                             Err(_) => {}
                         }
+                    } else if frame.header.flags.contains(FrameFlags::STORE_IF_OFFLINE) {
+                        let store_res = {
+                            let mut st =
+                                shared.state.lock().map_err(|_| anyhow!("state poisoned"))?;
+                            st.store_offline_frame(
+                                user_id,
+                                route.target_device_id,
+                                route.msg_id,
+                                frame.header.priority,
+                                frame.payload.clone(),
+                                route.ttl_sec,
+                                unix_now(),
+                            )
+                        };
+                        let status = match store_res {
+                            Ok(stored) => {
+                                if let Some(ref db_lock) = shared.persist {
+                                    if let Ok(db) = db_lock.lock() {
+                                        db.save_mailbox_item(&stored);
+                                    }
+                                }
+                                RelayReceiptStatus::StoredOffline
+                            }
+                            Err(RelayCoreError::MailboxQuotaExceeded) => {
+                                RelayReceiptStatus::QuotaExceeded
+                            }
+                            Err(_) => RelayReceiptStatus::TargetOffline,
+                        };
+                        let receipt = RelayReceipt {
+                            msg_id: route.msg_id,
+                            status: status.as_u16(),
+                            retry_after_ms: None,
+                        };
+                        let rf = OuterFrame::new(
+                            FrameType::RelayReceipt,
+                            Priority::P0,
+                            FrameFlags::EMPTY,
+                            0,
+                            encode_cbor(&receipt)?,
+                        )?;
+                        let _ = peer_handle.try_enqueue(Priority::P0, rf);
                     } else {
                         let receipt = RelayReceipt {
                             msg_id: route.msg_id,
@@ -643,6 +709,65 @@ async fn run_authenticated_session(
                         let _ = peer_handle.try_enqueue(Priority::P0, rf);
                     }
                 }
+                FrameType::MailboxPull => {
+                    let req: MailboxPull = decode_cbor(&frame.payload)?;
+                    let (items, has_more, last_seq, remaining_count) = {
+                        let mut st = shared.state.lock().map_err(|_| anyhow!("state poisoned"))?;
+                        st.pull_mailbox(device_id, req.after_seq, req.limit, unix_now())
+                    };
+                    let delivered_count = items.len() as u32;
+                    for item in items {
+                        if let Ok(rf) = OuterFrame::new(
+                            FrameType::RouteUnicast,
+                            item.priority,
+                            FrameFlags::STORE_IF_OFFLINE,
+                            frame.header.correlation_id,
+                            item.raw_route_payload,
+                        ) {
+                            let _ = peer_handle.try_enqueue(item.priority, rf);
+                        }
+                    }
+                    let done = MailboxPullDone {
+                        delivered_count,
+                        has_more,
+                        last_seq,
+                        remaining_count,
+                    };
+                    let df = OuterFrame::new(
+                        FrameType::MailboxPullDone,
+                        Priority::P3,
+                        FrameFlags::EMPTY,
+                        frame.header.correlation_id,
+                        encode_cbor(&done)?,
+                    )?;
+                    let _ = peer_handle.try_enqueue(Priority::P3, df);
+                }
+                FrameType::MailboxAck => {
+                    let req: MailboxAck = decode_cbor(&frame.payload)?;
+                    let (deleted_count, remaining_count) = {
+                        let mut st = shared.state.lock().map_err(|_| anyhow!("state poisoned"))?;
+                        st.ack_mailbox(device_id, &req.msg_ids, unix_now())
+                    };
+                    if deleted_count > 0 {
+                        if let Some(ref db_lock) = shared.persist {
+                            if let Ok(db) = db_lock.lock() {
+                                db.delete_mailbox_items(device_id, &req.msg_ids);
+                            }
+                        }
+                    }
+                    let resp = MailboxAckResp {
+                        deleted_count,
+                        remaining_count,
+                    };
+                    let rf = OuterFrame::new(
+                        FrameType::MailboxAckResp,
+                        Priority::P0,
+                        FrameFlags::EMPTY,
+                        frame.header.correlation_id,
+                        encode_cbor(&resp)?,
+                    )?;
+                    let _ = peer_handle.try_enqueue(Priority::P0, rf);
+                }
                 FrameType::RelayRevoke => {
                     let rev: DeviceRevocation = decode_cbor(&frame.payload)?;
                     let res = {
@@ -651,6 +776,11 @@ async fn run_authenticated_session(
                     };
                     match res {
                         Ok(revoked_dev) => {
+                            if let Some(ref db_lock) = shared.persist {
+                                if let Ok(db) = db_lock.lock() {
+                                    db.save_revocation(user_id, revoked_dev, rev.seq);
+                                }
+                            }
                             info!(
                                 user = %user_id,
                                 revoked_device = %revoked_dev,

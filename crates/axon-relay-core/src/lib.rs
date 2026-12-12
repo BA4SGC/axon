@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod mailbox;
 pub mod queue;
 pub mod rate_limit;
 pub mod state;
 pub mod verify;
 
 pub use error::RelayCoreError;
+pub use mailbox::{MailboxQuota, OfflineMailbox, StoredMailboxItem};
 pub use queue::{PriorityQueue, PriorityQueueCaps};
 pub use rate_limit::TokenBucket;
 pub use state::{

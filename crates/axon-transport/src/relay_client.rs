@@ -5,9 +5,10 @@ use std::time::Duration;
 use axon_wire::cbor::{decode_cbor, encode_cbor};
 use axon_wire::{
     decode_ping_token, encode_ping_token, relay_auth_signing_bytes, relay_challenge_signing_bytes,
-    DeviceCert, DeviceRevocation, FrameFlags, FrameType, GoAway, GoAwayReason, OuterFrame,
-    Priority, RelayAuth, RelayAuthResp, RelayAuthStatus, RelayChallenge, RelayHello, RelayReceipt,
-    RelayRevokeResp, RouteUnicast, PROTOCOL_VERSION, RELAY_MAX_FRAME_PAYLOAD,
+    DeviceCert, DeviceRevocation, FrameFlags, FrameType, GoAway, GoAwayReason, MailboxAck,
+    MailboxAckResp, MailboxPull, MailboxPullDone, MsgId, OuterFrame, Priority, RelayAuth,
+    RelayAuthResp, RelayAuthStatus, RelayChallenge, RelayHello, RelayReceipt, RelayRevokeResp,
+    RouteUnicast, PROTOCOL_VERSION, RELAY_MAX_FRAME_PAYLOAD,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
@@ -66,6 +67,8 @@ pub enum TransportEvent {
     RouteUnicast(RouteUnicast),
     Receipt(RelayReceipt),
     RevokeResp(RelayRevokeResp),
+    MailboxPullDone(MailboxPullDone),
+    MailboxAckResp(MailboxAckResp),
     GoAway(GoAway),
 }
 
@@ -122,6 +125,38 @@ impl RelayClientHandle {
         let payload = encode_cbor(rev)?;
         let frame = OuterFrame::new(
             FrameType::RelayRevoke,
+            Priority::P0,
+            FrameFlags::EMPTY,
+            corr,
+            payload,
+        )?;
+        self.outbound.try_send(Priority::P0, frame)?;
+        Ok(corr)
+    }
+
+    pub fn send_mailbox_pull(
+        &self,
+        limit: u32,
+        after_seq: Option<u64>,
+    ) -> Result<u32, TransportError> {
+        let corr = self.next_corr_id.fetch_add(1, Ordering::Relaxed);
+        let payload = encode_cbor(&MailboxPull { limit, after_seq })?;
+        let frame = OuterFrame::new(
+            FrameType::MailboxPull,
+            Priority::P0,
+            FrameFlags::EMPTY,
+            corr,
+            payload,
+        )?;
+        self.outbound.try_send(Priority::P0, frame)?;
+        Ok(corr)
+    }
+
+    pub fn send_mailbox_ack(&self, msg_ids: Vec<MsgId>) -> Result<u32, TransportError> {
+        let corr = self.next_corr_id.fetch_add(1, Ordering::Relaxed);
+        let payload = encode_cbor(&MailboxAck { msg_ids })?;
+        let frame = OuterFrame::new(
+            FrameType::MailboxAck,
             Priority::P0,
             FrameFlags::EMPTY,
             corr,
@@ -488,6 +523,14 @@ async fn connect_and_run_once(
                     FrameType::RelayRevokeResp => {
                         let resp: RelayRevokeResp = decode_cbor(&frame.payload)?;
                         let _ = event_tx.send(TransportEvent::RevokeResp(resp)).await;
+                    }
+                    FrameType::MailboxPullDone => {
+                        let done: MailboxPullDone = decode_cbor(&frame.payload)?;
+                        let _ = event_tx.send(TransportEvent::MailboxPullDone(done)).await;
+                    }
+                    FrameType::MailboxAckResp => {
+                        let resp: MailboxAckResp = decode_cbor(&frame.payload)?;
+                        let _ = event_tx.send(TransportEvent::MailboxAckResp(resp)).await;
                     }
                     FrameType::GoAway => {
                         let ga: GoAway = decode_cbor(&frame.payload)?;

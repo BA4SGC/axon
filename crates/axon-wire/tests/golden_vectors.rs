@@ -369,15 +369,139 @@ fn id_base32_roundtrip_and_case_insensitivity() {
     assert_eq!(id.short_id().len(), 8);
 }
 
+#[test]
+fn golden_phase2_offline_mailbox_im_and_agent_vectors() {
+    let src = DeviceId::from_bytes([0x11; 16]);
+    let dst = DeviceId::from_bytes([0x22; 16]);
+    let msg_id = MsgId::from_bytes([0x33; 16]);
+
+    let prologue = offline_noise_prologue(src, dst, msg_id, 42);
+    assert_eq!(prologue.len(), 67);
+    assert_eq!(&prologue[0..15], b"axon-offline-v1");
+    assert_eq!(&prologue[15..31], &[0x11; 16]);
+    assert_eq!(&prologue[31..47], &[0x22; 16]);
+    assert_eq!(&prologue[47..63], &[0x33; 16]);
+    assert_eq!(&prologue[63..67], &42u32.to_be_bytes());
+
+    let wire_env = OfflineWireEnvelope {
+        prekey_id: 7,
+        flags: 0,
+        noise_x_message: vec![0xDE, 0xAD, 0xBE, 0xEF],
+    };
+    let wire_bytes = wire_env.encode().unwrap();
+    assert_eq!(wire_bytes, vec![0, 0, 0, 7, 0, 0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_eq!(OfflineWireEnvelope::decode(&wire_bytes).unwrap(), wire_env);
+
+    let bundle = PreKeyBundle {
+        device_id: src,
+        generated_at: 1_700_000_000,
+        signed_prekey: PreKeyRecord {
+            prekey_id: 1,
+            pub_key: [0x55; 32],
+            one_time: false,
+        },
+        one_time_prekeys: vec![PreKeyRecord {
+            prekey_id: 2,
+            pub_key: [0x66; 32],
+            one_time: true,
+        }],
+        sig: [0x77; 64],
+    };
+    let sign_bytes = bundle.signing_bytes();
+    assert_eq!(&sign_bytes[0..21], b"axon-prekey-bundle-v1");
+    assert_eq!(sign_bytes.len(), 21 + 16 + 8 + 4 + 32 + 4 + 36);
+    assert_eq!(
+        decode_cbor::<PreKeyBundle>(&encode_cbor(&bundle).unwrap()).unwrap(),
+        bundle
+    );
+
+    let pull = MailboxPull {
+        limit: 50,
+        after_seq: Some(10),
+    };
+    assert_eq!(
+        decode_cbor::<MailboxPull>(&encode_cbor(&pull).unwrap()).unwrap(),
+        pull
+    );
+    let pull_done = MailboxPullDone {
+        delivered_count: 2,
+        has_more: false,
+        last_seq: 12,
+        remaining_count: 2,
+    };
+    assert_eq!(
+        decode_cbor::<MailboxPullDone>(&encode_cbor(&pull_done).unwrap()).unwrap(),
+        pull_done
+    );
+    let ack = MailboxAck {
+        msg_ids: vec![msg_id],
+    };
+    assert_eq!(
+        decode_cbor::<MailboxAck>(&encode_cbor(&ack).unwrap()).unwrap(),
+        ack
+    );
+    let ack_resp = MailboxAckResp {
+        deleted_count: 1,
+        remaining_count: 0,
+    };
+    assert_eq!(
+        decode_cbor::<MailboxAckResp>(&encode_cbor(&ack_resp).unwrap()).unwrap(),
+        ack_resp
+    );
+
+    let chat = ChatMessage {
+        msg_id,
+        conversation_kind: ConversationKind::Group.as_u8(),
+        group_id: Some(GroupId::from_bytes([0x88; 16])),
+        sender_user_id: UserId::from_bytes([0x99; 16]),
+        text: "hello group".to_string(),
+        sent_at_ms: 1_700_000_000_000,
+        reply_to: None,
+    };
+    assert_eq!(
+        decode_cbor::<ChatMessage>(&encode_cbor(&chat).unwrap()).unwrap(),
+        chat
+    );
+
+    let ask = AgentPromptAsk {
+        ask_id: AskId::from_bytes([0xAA; 16]),
+        task_id: TaskId::from_bytes([0xBB; 16]),
+        risk_level: RiskLevel::High.as_u8(),
+        title: "Run shell command".to_string(),
+        detail: "rm -rf /tmp/test".to_string(),
+        options: vec![
+            PromptOption {
+                option_id: "allow".to_string(),
+                label: "Allow once".to_string(),
+                kind: PromptOptionKind::AllowOnce.as_u8(),
+            },
+            PromptOption {
+                option_id: "reject".to_string(),
+                label: "Reject".to_string(),
+                kind: PromptOptionKind::RejectOnce.as_u8(),
+            },
+        ],
+        timeout_sec: 30,
+        created_at_ms: 1_700_000_000_000,
+    };
+    assert_eq!(
+        decode_cbor::<AgentPromptAsk>(&encode_cbor(&ask).unwrap()).unwrap(),
+        ask
+    );
+}
+
 proptest! {
     #[test]
     fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..1024)) {
         let _ = OuterFrame::decode(&data, MAX_FRAME_PAYLOAD);
         let _ = RouteUnicast::decode(&data);
         let _ = NoiseHandshakeEnvelope::decode(&data);
+        let _ = OfflineWireEnvelope::decode(&data);
         let _ = InnerPacket::decode(&data);
         let _ = TermData::decode(&data);
         let _ = decode_cbor::<RelayAuth>(&data);
         let _ = decode_cbor::<TermCreateReq>(&data);
+        let _ = decode_cbor::<ChatMessage>(&data);
+        let _ = decode_cbor::<AgentPromptAsk>(&data);
     }
 }

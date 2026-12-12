@@ -173,3 +173,59 @@ pub fn noise_prologue(session_epoch: u32, initiator: DeviceId, responder: Device
     out[33..49].copy_from_slice(responder.as_bytes());
     out
 }
+
+pub const OFFLINE_WIRE_HEADER_LEN: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineWireEnvelope {
+    pub prekey_id: u32,
+    pub flags: u8,
+    pub noise_x_message: Vec<u8>,
+}
+
+impl OfflineWireEnvelope {
+    pub fn encode(&self) -> Result<Vec<u8>, WireError> {
+        if self.flags != 0 {
+            return Err(WireError::InvalidFlags(self.flags));
+        }
+        let mut out = Vec::with_capacity(OFFLINE_WIRE_HEADER_LEN + self.noise_x_message.len());
+        out.extend_from_slice(&self.prekey_id.to_be_bytes());
+        out.push(self.flags);
+        out.extend_from_slice(&self.noise_x_message);
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        if bytes.len() < OFFLINE_WIRE_HEADER_LEN {
+            return Err(WireError::Truncated {
+                expected: OFFLINE_WIRE_HEADER_LEN,
+                actual: bytes.len(),
+            });
+        }
+        let prekey_id = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let flags = bytes[4];
+        if flags != 0 {
+            return Err(WireError::InvalidFlags(flags));
+        }
+        Ok(Self {
+            prekey_id,
+            flags,
+            noise_x_message: bytes[OFFLINE_WIRE_HEADER_LEN..].to_vec(),
+        })
+    }
+}
+
+pub fn offline_noise_prologue(
+    source: DeviceId,
+    target: DeviceId,
+    msg_id: MsgId,
+    prekey_id: u32,
+) -> [u8; 67] {
+    let mut out = [0u8; 67];
+    out[0..15].copy_from_slice(b"axon-offline-v1");
+    out[15..31].copy_from_slice(source.as_bytes());
+    out[31..47].copy_from_slice(target.as_bytes());
+    out[47..63].copy_from_slice(msg_id.as_bytes());
+    out[63..67].copy_from_slice(&prekey_id.to_be_bytes());
+    out
+}

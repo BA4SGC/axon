@@ -122,6 +122,11 @@ pub mod inner_err {
     pub const ERR_WRITE_LOCK_HELD: u16 = 42;
     pub const ERR_READ_ONLY_MODE: u16 = 43;
     pub const ERR_BACKEND_UNAVAILABLE: u16 = 50;
+    pub const ERR_AGENT_NOT_FOUND: u16 = 60;
+    pub const ERR_TASK_NOT_FOUND: u16 = 61;
+    pub const ERR_PROMPT_NOT_FOUND: u16 = 62;
+    pub const ERR_PROMPT_EXPIRED: u16 = 63;
+    pub const ERR_WORKSPACE_DENIED: u16 = 64;
     pub const ERR_INTERNAL: u16 = 99;
 }
 

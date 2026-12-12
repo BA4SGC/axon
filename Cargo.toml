@@ -6,6 +6,7 @@ members = [
     "crates/axon-transport",
     "crates/axon-relay-core",
     "crates/axon-core",
+    "crates/axon-svc-im",
     "crates/axon-svc-remote",
     "apps/axon-relay",
     "apps/axond",
@@ -25,13 +26,16 @@ axon-crypto = { path = "crates/axon-crypto" }
 axon-transport = { path = "crates/axon-transport" }
 axon-relay-core = { path = "crates/axon-relay-core" }
 axon-core = { path = "crates/axon-core" }
+axon-svc-im = { path = "crates/axon-svc-im" }
 axon-svc-remote = { path = "crates/axon-svc-remote" }
 
 minicbor = { version = "2.3", features = ["std", "derive"] }
 data-encoding = "2.11"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 toml = "1.2"
 uuid = { version = "1.29", features = ["v7", "v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 thiserror = "2.0"
 anyhow = "1.0"
@@ -41,6 +45,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ed25519-dalek = { version = "2.2", features = ["zeroize"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
 blake3 = "1.8"
+chacha20poly1305 = "0.11"
 snow = "0.10"
 zeroize = { version = "1.9", features = ["derive"] }
 getrandom = "0.4"

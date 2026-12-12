@@ -158,6 +158,8 @@ async fn main() -> Result<()> {
         .map(|code| (code, args.invite_uses, QuotaTemplate::default()))
         .collect();
 
+    let persistence_db_path = args.data_dir.as_ref().map(|d| d.join("relay_state.db"));
+
     let cfg = RelayServerConfig {
         listen_addr: args.listen,
         identity_seed,
@@ -165,6 +167,7 @@ async fn main() -> Result<()> {
         tls_key_pem,
         self_signed_sans: args.sans,
         invites,
+        persistence_db_path,
     };
 
     let running = start_relay_server(cfg).await?;

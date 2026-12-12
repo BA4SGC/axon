@@ -214,6 +214,67 @@ impl DeviceIdentity {
             toml::from_str(&raw).map_err(|e| CoreError::Serde(e.to_string()))?;
         Self::from_persisted(&p)
     }
+
+    pub fn export_contact_card(
+        &self,
+        display_name: impl Into<String>,
+    ) -> Result<ContactCard, CoreError> {
+        let cert_cbor = axon_wire::cbor::encode_cbor(&self.cert)?;
+        Ok(ContactCard {
+            display_name: display_name.into(),
+            user_id: self.user_id().to_string(),
+            device_id: self.device_id().to_string(),
+            user_pub_key_hex: HEXLOWER.encode(&self.user_pub_key),
+            device_cert_cbor_hex: HEXLOWER.encode(&cert_cbor),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactCard {
+    pub display_name: String,
+    pub user_id: String,
+    pub device_id: String,
+    pub user_pub_key_hex: String,
+    pub device_cert_cbor_hex: String,
+}
+
+impl ContactCard {
+    pub fn save_to_file(&self, path: &Path) -> Result<(), CoreError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let body = toml::to_string_pretty(self).map_err(|e| CoreError::Serde(e.to_string()))?;
+        std::fs::write(path, body)?;
+        Ok(())
+    }
+
+    pub fn load_from_file(path: &Path) -> Result<Self, CoreError> {
+        let raw = std::fs::read_to_string(path)?;
+        toml::from_str(&raw).map_err(|e| CoreError::Serde(e.to_string()))
+    }
+
+    pub fn decode_verified(&self) -> Result<([u8; 32], DeviceCert), CoreError> {
+        let pub_raw = HEXLOWER
+            .decode(self.user_pub_key_hex.trim().to_ascii_lowercase().as_bytes())
+            .map_err(|e| CoreError::Serde(e.to_string()))?;
+        let user_pub_key: [u8; 32] = pub_raw
+            .try_into()
+            .map_err(|_| CoreError::Serde("user_pub_key_hex must be 32 bytes".to_string()))?;
+        let cert_raw = HEXLOWER
+            .decode(
+                self.device_cert_cbor_hex
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_bytes(),
+            )
+            .map_err(|e| CoreError::Serde(e.to_string()))?;
+        let cert: DeviceCert = axon_wire::cbor::decode_cbor(&cert_raw)?;
+        verify_device_cert_wire(&user_pub_key, &cert, unix_now())?;
+        Ok((user_pub_key, cert))
+    }
 }
 
 impl RelayAuthSigner for DeviceIdentity {

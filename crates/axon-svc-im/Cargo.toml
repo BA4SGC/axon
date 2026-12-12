@@ -1,0 +1,18 @@
+[package]
+name = "axon-svc-im"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "L4 IM service for Axon (friends, safety codes, direct messages, pairwise group chat, receipts)"
+
+[dependencies]
+axon-core.workspace = true
+axon-crypto.workspace = true
+axon-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

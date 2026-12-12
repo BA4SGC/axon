@@ -8,7 +8,7 @@ description = "L1 cryptography & trust layer for Axon (Ed25519, X25519, BLAKE3, 
 
 [dependencies]
 blake3.workspace = true
-data-encoding.workspace = true
+chacha20poly1305.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 snow.workspace = true

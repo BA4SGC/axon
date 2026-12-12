@@ -427,3 +427,113 @@ pub fn decode_ping_token(bytes: &[u8]) -> Result<u64, WireError> {
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ]))
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct MailboxPull {
+    #[n(0)]
+    pub limit: u32,
+    #[n(1)]
+    pub after_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct MailboxPullDone {
+    #[n(0)]
+    pub delivered_count: u32,
+    #[n(1)]
+    pub has_more: bool,
+    #[n(2)]
+    pub last_seq: u64,
+    #[n(3)]
+    pub remaining_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct MailboxAck {
+    #[n(0)]
+    pub msg_ids: Vec<MsgId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct MailboxAckResp {
+    #[n(0)]
+    pub deleted_count: u32,
+    #[n(1)]
+    pub remaining_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct PreKeyRecord {
+    #[n(0)]
+    pub prekey_id: u32,
+    #[n(1)]
+    #[cbor(with = "fixed_bytes")]
+    pub pub_key: [u8; 32],
+    #[n(2)]
+    pub one_time: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct PreKeyBundle {
+    #[n(0)]
+    pub device_id: DeviceId,
+    #[n(1)]
+    pub generated_at: u64,
+    #[n(2)]
+    pub signed_prekey: PreKeyRecord,
+    #[n(3)]
+    pub one_time_prekeys: Vec<PreKeyRecord>,
+    #[n(4)]
+    #[cbor(with = "fixed_bytes")]
+    pub sig: [u8; 64],
+}
+
+impl PreKeyBundle {
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        prekey_bundle_signing_bytes(
+            self.device_id,
+            self.generated_at,
+            &self.signed_prekey,
+            &self.one_time_prekeys,
+        )
+    }
+}
+
+pub fn prekey_bundle_signing_bytes(
+    device_id: DeviceId,
+    generated_at: u64,
+    signed_prekey: &PreKeyRecord,
+    one_time_prekeys: &[PreKeyRecord],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(21 + 16 + 8 + 4 + 32 + 4 + one_time_prekeys.len() * 36);
+    out.extend_from_slice(b"axon-prekey-bundle-v1");
+    out.extend_from_slice(device_id.as_bytes());
+    out.extend_from_slice(&generated_at.to_be_bytes());
+    out.extend_from_slice(&signed_prekey.prekey_id.to_be_bytes());
+    out.extend_from_slice(&signed_prekey.pub_key);
+    out.extend_from_slice(&(one_time_prekeys.len() as u32).to_be_bytes());
+    for otpk in one_time_prekeys {
+        out.extend_from_slice(&otpk.prekey_id.to_be_bytes());
+        out.extend_from_slice(&otpk.pub_key);
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct OfflineInnerEnvelope {
+    #[n(0)]
+    #[cbor(with = "fixed_bytes")]
+    pub sender_user_pub_key: [u8; 32],
+    #[n(1)]
+    pub sender_device_cert: DeviceCert,
+    #[n(2)]
+    #[cbor(with = "minicbor::bytes")]
+    pub inner_packet_bytes: Vec<u8>,
+}

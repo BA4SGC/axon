@@ -28,4 +28,10 @@ pub enum CryptoError {
 
     #[error("session nonce exhausted; rekey required")]
     NonceExhausted,
+
+    #[error("authenticated encryption failed")]
+    AeadFailed,
+
+    #[error("offline prekey not found or already consumed: {0}")]
+    PreKeyNotFound(u32),
 }

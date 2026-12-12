@@ -29,4 +29,7 @@ pub enum RelayCoreError {
 
     #[error("priority queue full for priority {0:?}")]
     QueueFull(axon_wire::Priority),
+
+    #[error("offline mailbox quota exceeded")]
+    MailboxQuotaExceeded,
 }
