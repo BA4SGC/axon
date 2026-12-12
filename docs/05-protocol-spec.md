@@ -173,7 +173,7 @@
 
 ## 5. Golden Test Vectors
 
-Phase 1 起在 `crates/axon-wire/tests/vectors/` 维护标准跨语言测试向量（十六进制帧 + 结构描述）：
+Phase 1 起在 `crates/axon-wire/tests/golden_vectors.rs` 维护标准跨语言测试向量（十六进制字节序列与结构化校验）：
 
 - 每种已启用 `FrameType` 至少一组正例（含 `ROUTE_UNICAST` 65B 路由头与 `InnerPacket`）
 - 负例集：错误魔数、不支持版本、超过 `RELAY_MAX_FRAME_PAYLOAD`、超过 `MAX_FRAME_PAYLOAD`、截断帧头、尾随脏字节、畸形 CBOR

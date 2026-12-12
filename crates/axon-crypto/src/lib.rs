@@ -1,12 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! L1 Cryptography & Trust layer for Axon.
-//!
-//! Strictly zero internal crate dependencies, zero networking, and zero hand-rolled primitives.
-//! Authoritative specification: `docs/03-identity-security-and-acl.md` and `docs/adr/0005-e2ee-scheme.md`.
-//!
-//! NOTE: Offline E2EE sealing/unsealing is intentionally omitted until ADR-0005 offline review is finalized.
-
 pub mod error;
 pub mod identity;
 pub mod noise;

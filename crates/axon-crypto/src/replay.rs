@@ -1,15 +1,9 @@
 use crate::CryptoError;
 
-/// Default RFC 6479 sliding anti-replay window size in bits (2048 packets).
 const BITMAP_WORDS: usize = 32;
 const WORD_BITS: u64 = 64;
 const WINDOW_SIZE: u64 = (BITMAP_WORDS as u64) * WORD_BITS;
 
-/// RFC 6479 sliding-window anti-replay bitmap for explicit 64-bit Noise nonces.
-///
-/// Supports arbitrary out-of-order delivery within `WINDOW_SIZE` (2048 packets) so high-priority
-/// `P0`/`P1` frames can jump ahead of low-priority `P3` frames without breaking decryption, while
-/// strictly blocking duplicate or too-old nonces.
 #[derive(Debug, Clone)]
 pub struct ReplayWindow {
     initialized: bool,
@@ -36,9 +30,6 @@ impl ReplayWindow {
         WINDOW_SIZE
     }
 
-    /// Check whether `nonce` is valid without advancing or mutating window state.
-    ///
-    /// Call this BEFORE AEAD decryption, then call `accept(nonce)` ONLY AFTER AEAD succeeds.
     pub fn check(&self, nonce: u64) -> Result<(), CryptoError> {
         if !self.initialized || nonce > self.highest {
             return Ok(());
@@ -53,7 +44,6 @@ impl ReplayWindow {
         Ok(())
     }
 
-    /// Record an authenticated `nonce` in the window, rejecting duplicates and out-of-window nonces.
     pub fn accept(&mut self, nonce: u64) -> Result<(), CryptoError> {
         self.check(nonce)?;
 
@@ -111,11 +101,11 @@ mod tests {
     fn allows_out_of_order_within_2048_window() {
         let mut w = ReplayWindow::new();
         assert!(w.accept(1000).is_ok());
-        // Older packets arriving out of order
+
         assert!(w.accept(0).is_ok());
         assert!(w.accept(500).is_ok());
         assert!(w.accept(999).is_ok());
-        // Replays blocked
+
         assert!(w.accept(500).is_err());
         assert!(w.accept(1000).is_err());
         assert!(w.accept(0).is_err());
@@ -125,9 +115,9 @@ mod tests {
     fn exact_window_boundary_2048() {
         let mut w = ReplayWindow::new();
         assert!(w.accept(3000).is_ok());
-        // diff = 2047 -> inside window
+
         assert!(w.accept(3000 - 2047).is_ok());
-        // diff = 2048 -> outside window
+
         assert!(w.accept(3000 - 2048).is_err());
     }
 
@@ -136,9 +126,9 @@ mod tests {
         let mut w = ReplayWindow::new();
         assert!(w.accept(10).is_ok());
         assert!(w.accept(10 + 4096).is_ok());
-        // Old nonce is now outside window
+
         assert!(w.accept(10).is_err());
-        // Nonce 10 + 4096 - 100 was never seen, must be accepted
+
         assert!(w.accept(10 + 4096 - 100).is_ok());
         assert!(w.accept(10 + 4096 - 100).is_err());
     }

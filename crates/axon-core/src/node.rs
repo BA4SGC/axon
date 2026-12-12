@@ -22,10 +22,6 @@ use crate::identity::{
 };
 use crate::CoreError;
 
-/// A decrypted, cryptographically authenticated `InnerPacket` delivered to an L4 service.
-///
-/// `sender_user_id` and `sender_device_id` come strictly from the Noise-verified `DeviceCert`,
-/// NEVER from untrusted outer routing headers (`SI-2`).
 #[derive(Debug, Clone)]
 pub struct VerifiedIncoming {
     pub sender_user_id: UserId,
@@ -79,29 +75,27 @@ struct NodeInner {
     identity: Arc<DeviceIdentity>,
     acl: Mutex<AclPolicy>,
     revocations: Mutex<RevocationStore>,
-    /// Known user root public keys (always includes own user_id -> own user_pub_key, plus verified peers).
+
     known_user_pubs: Mutex<HashMap<UserId, [u8; 32]>>,
-    /// Established E2E Noise sessions keyed by `DeviceId`.
+
     sessions: Mutex<HashMap<DeviceId, EstablishedSession>>,
-    /// In-flight outbound Noise handshakes initiated by this node.
+
     pending_init: Mutex<HashMap<DeviceId, PendingInitiator>>,
-    /// In-flight inbound Noise handshakes where this node is responder, keyed by `(peer, epoch)`.
+
     pending_resp: Mutex<HashMap<(DeviceId, u32), PendingResponder>>,
-    /// Registered L4 service receivers keyed by `ServiceId`.
+
     service_handlers: Mutex<HashMap<u8, mpsc::Sender<VerifiedIncoming>>>,
     events_tx: broadcast::Sender<NodeEvent>,
     relay: RelayClientHandle,
     next_inner_seq: AtomicU64,
 }
 
-/// Core L3 Axon node runtime managing identity, ACL, E2E Noise sessions, and service dispatch.
 #[derive(Clone)]
 pub struct AxonNode {
     inner: Arc<NodeInner>,
 }
 
 impl AxonNode {
-    /// Start an `AxonNode` connected to `axon-relay` via TLS 1.3.
     pub fn start(
         identity: Arc<DeviceIdentity>,
         acl: AclPolicy,
@@ -150,7 +144,6 @@ impl AxonNode {
         self.inner.events_tx.subscribe()
     }
 
-    /// Wait until authenticated to `axon-relay`.
     pub async fn wait_relay_connected(&self, timeout: Duration) -> Result<(), CoreError> {
         self.inner.relay.wait_connected(timeout).await?;
         Ok(())
@@ -160,7 +153,6 @@ impl AxonNode {
         self.inner.relay.is_connected()
     }
 
-    /// Register an L4 service handler to receive verified incoming packets for `service_id`.
     pub fn register_service(&self, service_id: ServiceId) -> mpsc::Receiver<VerifiedIncoming> {
         let (tx, rx) = mpsc::channel(1024);
         if let Ok(mut map) = self.inner.service_handlers.lock() {
@@ -169,7 +161,6 @@ impl AxonNode {
         rx
     }
 
-    /// Authoritatively check ACL for a cryptographically verified peer.
     pub fn authorize(
         &self,
         sender_user: UserId,
@@ -187,7 +178,6 @@ impl AxonNode {
         Ok(())
     }
 
-    /// Update ACL policy (e.g., adding friends or explicit grants).
     pub fn with_acl_mut<F, R>(&self, f: F) -> Result<R, CoreError>
     where
         F: FnOnce(&mut AclPolicy) -> R,
@@ -196,13 +186,11 @@ impl AxonNode {
         Ok(f(&mut acl))
     }
 
-    /// Ensure an E2E Noise session (`Noise_XX`) is established with `peer_device_id`.
     pub async fn ensure_session(
         &self,
         peer_device_id: DeviceId,
         timeout: Duration,
     ) -> Result<(), CoreError> {
-        // Fast path: already established and not needing rekey
         {
             let sessions = self
                 .inner
@@ -231,7 +219,7 @@ impl AxonNode {
                 let prologue = noise_prologue(epoch, self.device_id(), peer_device_id);
                 let mut hs =
                     NoiseHandshake::new_xx_initiator(&self.inner.identity.keys.dh, &prologue)?;
-                // Noise_XX step 1 has empty payload (protects identity until step 3)
+
                 let msg1 = hs.write_message(&[])?;
                 pending.insert(
                     peer_device_id,
@@ -283,9 +271,6 @@ impl AxonNode {
         }
     }
 
-    /// Encrypt and send an `InnerPacket` to `peer_device_id` at the requested `Priority`.
-    ///
-    /// Automatically establishes a Noise session if none exists.
     pub async fn send_inner(
         &self,
         peer_device_id: DeviceId,
@@ -297,7 +282,6 @@ impl AxonNode {
         self.send_inner_existing_session(peer_device_id, priority, packet)
     }
 
-    /// Encrypt and send on an already-established session (non-blocking, ideal for streaming PTY output).
     pub fn send_inner_existing_session(
         &self,
         peer_device_id: DeviceId,
@@ -335,7 +319,6 @@ impl AxonNode {
         Ok((epoch, nonce))
     }
 
-    /// Revoke one of the current user's devices across both `axon-relay` and specified peer devices (e.g. `axond`).
     pub async fn revoke_device(
         &self,
         user_root: &UserIdentity,
@@ -345,13 +328,10 @@ impl AxonNode {
     ) -> Result<DeviceRevocation, CoreError> {
         let rev = user_root.sign_device_revocation(target_device, seq);
 
-        // Apply locally first
         apply_verified_revocation(&self.inner, &rev)?;
 
-        // 1. Submit to relay so relay kicks and permanently bans the revoked device
         self.inner.relay.send_revocation(&rev)?;
 
-        // 2. Notify peer devices (e.g. axond) via E2E CoreControl::DEVICE_REVOKE at P0
         let body = encode_cbor(&rev)?;
         for &peer in notify_peers {
             let pkt = InnerPacket {
@@ -411,7 +391,6 @@ async fn handle_route_unicast(
         EncMode::NoiseHandshake => handle_handshake_frame(inner, route),
         EncMode::NoiseTransport => handle_transport_frame(inner, route).await,
         EncMode::OfflineSealed => {
-            // Intentionally unimplemented until ADR-0005 offline encryption review is finalized.
             debug!("ignoring OfflineSealed frame in Phase 1 (gated on ADR-0005)");
             Ok(())
         }
@@ -424,7 +403,6 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
     let epoch = route.session_epoch;
 
     match (env.pattern, env.step) {
-        // Responder receives Noise_XX Step 1 -> responds with Step 2 (carries our HandshakeIdentity)
         (NoisePatternKind::Xx, 1) => {
             let prologue = noise_prologue(epoch, peer_id, inner.identity.device_id());
             let mut hs = NoiseHandshake::new_xx_responder(&inner.identity.keys.dh, &prologue)?;
@@ -437,7 +415,6 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
             let msg2 = hs.write_message(&encode_cbor(&our_ident)?)?;
 
             if let Ok(mut map) = inner.pending_resp.lock() {
-                // Keep pending handshakes bounded
                 if map.len() > 256 {
                     map.clear();
                 }
@@ -471,7 +448,6 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
             Ok(())
         }
 
-        // Initiator receives Noise_XX Step 2 -> verifies responder cert + DH binding -> sends Step 3
         (NoisePatternKind::Xx, 2) => {
             let mut pending_entry = {
                 let mut map = inner.pending_init.lock().map_err(|_| CoreError::Shutdown)?;
@@ -563,7 +539,6 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
             }
         }
 
-        // Responder receives Noise_XX Step 3 -> verifies initiator cert + DH binding -> installs session
         (NoisePatternKind::Xx, 3) => {
             let mut pending = {
                 let mut map = inner.pending_resp.lock().map_err(|_| CoreError::Shutdown)?;
@@ -604,7 +579,6 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
             Ok(())
         }
 
-        // Responder receives Noise_IK Step 1 -> verifies cert (no business payload!) -> sends Step 2
         (NoisePatternKind::Ik, 1) => {
             let prologue = noise_prologue(epoch, peer_id, inner.identity.device_id());
             let mut hs = NoiseHandshake::new_ik_responder(&inner.identity.keys.dh, &prologue)?;
@@ -671,7 +645,6 @@ fn verify_handshake_identity(
     let ident: HandshakeIdentity = decode_cbor(payload)?;
     verify_device_cert_wire(&ident.user_pub_key, &ident.device_cert, unix_now())?;
 
-    // CRITICAL: Cryptographically bind DeviceCert's DH key to the Noise remote static public key!
     if ident.device_cert.device_dh_pub != remote_static_dh_pub {
         return Err(CoreError::InvalidCertificate(
             "DeviceCert device_dh_pub does not match Noise remote static key".to_string(),
@@ -686,7 +659,6 @@ fn verify_handshake_identity(
         }
     }
 
-    // Reject revoked devices immediately during handshake
     let is_revoked = inner
         .revocations
         .lock()
@@ -728,7 +700,6 @@ async fn handle_transport_frame(
             return Ok(());
         }
 
-        // Reject if device was revoked after session established
         let revoked = inner
             .revocations
             .lock()
@@ -746,7 +717,6 @@ async fn handle_transport_frame(
 
     let packet = InnerPacket::decode(&plaintext)?;
 
-    // Intercept CoreControl (0x01) messages inside axon-core
     if packet.service_id == ServiceId::CoreControl {
         handle_core_control(inner, sender_user_id, &packet)?;
         return Ok(());
@@ -781,7 +751,7 @@ fn handle_core_control(
 ) -> Result<(), CoreError> {
     if packet.msg_type == core_msg::DEVICE_REVOKE {
         let rev: DeviceRevocation = decode_cbor(&packet.body)?;
-        // Only accept revocations signed by the user's known root public key
+
         let known_pub = inner
             .known_user_pubs
             .lock()
@@ -809,7 +779,7 @@ fn apply_verified_revocation(
         let mut store = inner.revocations.lock().map_err(|_| CoreError::Shutdown)?;
         store.record_verified(rev)?;
     }
-    // Tear down any active E2E Noise session with the revoked device immediately
+
     if let Ok(mut sessions) = inner.sessions.lock() {
         sessions.remove(&rev.revoked_device_id);
     }

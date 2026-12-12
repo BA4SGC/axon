@@ -16,7 +16,6 @@ use tracing::debug;
 
 use crate::RemoteError;
 
-/// Stream events received on an attached terminal session.
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
     Output {
@@ -47,7 +46,6 @@ struct ClientShared {
     streams: Mutex<HashMap<SessionId, SessionStreamState>>,
 }
 
-/// High-level remote terminal client attached to an `AxonNode`.
 #[derive(Clone)]
 pub struct RemoteTerminalClient {
     node: AxonNode,
@@ -55,7 +53,6 @@ pub struct RemoteTerminalClient {
     request_timeout: Duration,
 }
 
-/// Active client-side handle to an attached remote terminal session.
 pub struct AttachedTerminal {
     pub host_device: DeviceId,
     pub session: TermSessionInfo,
@@ -79,9 +76,6 @@ impl AttachedTerminal {
         self.last_offset.load(Ordering::Acquire)
     }
 
-    /// Send interactive keystrokes to the remote session.
-    ///
-    /// Enforces client-side `ReadOnly` guard in addition to the host-side write lock (`docs/06` §3).
     pub async fn write_input(&self, data: &[u8]) -> Result<(), RemoteError> {
         if self.current_access() != AttachMode::Control {
             return Err(RemoteError::ReadOnlyLocalGuard);
@@ -193,7 +187,6 @@ impl RemoteTerminalClient {
         last_offset_req: Option<u64>,
         size: Option<(u16, u16)>,
     ) -> Result<AttachedTerminal, RemoteError> {
-        // Pre-register stream channel BEFORE sending attach request so immediate replay chunks are never lost!
         let (tx, rx) = mpsc::channel(1024);
         let access = Arc::new(Mutex::new(AttachMode::ReadOnly));
         let last_offset = Arc::new(AtomicU64::new(last_offset_req.unwrap_or(0)));
@@ -389,7 +382,6 @@ async fn run_client_rx_loop(shared: Arc<ClientShared>, mut rx: mpsc::Receiver<Ve
                     if let Some(tx) = waiter {
                         let _ = tx.send(Err(err));
                     } else {
-                        // Asynchronous error (e.g., rejected TERM_DATA write) -> notify streams
                         let txs: Vec<_> = shared
                             .streams
                             .lock()
@@ -409,7 +401,6 @@ async fn run_client_rx_loop(shared: Arc<ClientShared>, mut rx: mpsc::Receiver<Ve
                 continue;
             }
 
-            // Peek key 0 (req_seq) from response CBOR map
             if let Some(req_seq) = extract_req_seq(&pkt.body) {
                 let waiter = shared
                     .pending_reqs
@@ -423,7 +414,6 @@ async fn run_client_rx_loop(shared: Arc<ClientShared>, mut rx: mpsc::Receiver<Ve
             continue;
         }
 
-        // Unsolicited streaming messages / notifications from host
         match pkt.msg_type {
             term_msg::TERM_DATA => {
                 if let Ok(td) = TermData::decode(&pkt.body) {

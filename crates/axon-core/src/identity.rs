@@ -15,7 +15,6 @@ use crate::CoreError;
 
 const CLOCK_SKEW_SECS: u64 = 300;
 
-/// User root identity (kept offline or on high-trust management devices).
 #[derive(Debug)]
 pub struct UserIdentity {
     root_key: UserRootKey,
@@ -46,7 +45,6 @@ impl UserIdentity {
         self.root_key.public_key_bytes()
     }
 
-    /// Issue a signed `DeviceCert` for a device's public keys.
     pub fn sign_device_cert(
         &self,
         device_sign_pub: [u8; 32],
@@ -75,7 +73,6 @@ impl UserIdentity {
         cert
     }
 
-    /// Issue a signed `DeviceRevocation` with strictly increasing `seq`.
     pub fn sign_device_revocation(
         &self,
         revoked_device_id: DeviceId,
@@ -94,7 +91,6 @@ impl UserIdentity {
         rev
     }
 
-    /// Convenience helper: generate a fresh device keypair and sign its `DeviceCert`.
     pub fn provision_device(
         &self,
         role: DeviceRole,
@@ -142,7 +138,6 @@ impl UserIdentity {
     }
 }
 
-/// Complete device identity bundle (keys + user-signed `DeviceCert`).
 #[derive(Debug)]
 pub struct DeviceIdentity {
     pub user_pub_key: [u8; 32],
@@ -244,7 +239,6 @@ impl RelayAuthSigner for DeviceIdentity {
     }
 }
 
-/// Cryptographically authenticated identity of a remote peer (proven via Noise handshake + DeviceCert).
 #[derive(Debug, Clone)]
 pub struct PeerIdentity {
     pub user_id: UserId,
@@ -253,7 +247,6 @@ pub struct PeerIdentity {
     pub device_cert: DeviceCert,
 }
 
-/// Verify a `DeviceCert` cryptographically against `user_pub_key` and current time.
 pub fn verify_device_cert_wire(
     user_pub_key: &[u8; 32],
     cert: &DeviceCert,
@@ -292,7 +285,6 @@ pub fn verify_device_cert_wire(
     Ok(())
 }
 
-/// Verify a `DeviceRevocation` signature against `user_pub_key`.
 pub fn verify_revocation_wire(
     user_pub_key: &[u8; 32],
     rev: &DeviceRevocation,

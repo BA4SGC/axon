@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! L2 Relay Core for Axon.
-//!
-//! Strictly depends ONLY on `axon-wire`, Ed25519 verification, and BLAKE3 hashing.
-//! Contains ZERO end-to-end decryption logic, ZERO session keys, and ZERO business logic.
-
 pub mod error;
 pub mod queue;
 pub mod rate_limit;

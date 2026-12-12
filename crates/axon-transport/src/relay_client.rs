@@ -19,8 +19,6 @@ use crate::priority::{priority_channel, PriorityReceiver, PrioritySender};
 use crate::tls::{build_client_tls_config, RelayTlsMode};
 use crate::TransportError;
 
-/// Dependency-inversion trait implemented by `axon-core` (using `axon-crypto`) so `axon-transport`
-/// remains strictly independent of cryptography crates.
 pub trait RelayAuthSigner: Send + Sync + 'static {
     fn user_pub_key(&self) -> [u8; 32];
     fn device_cert(&self) -> DeviceCert;
@@ -37,7 +35,7 @@ pub trait RelayAuthSigner: Send + Sync + 'static {
 pub struct RelayClientConfig {
     pub relay_addr: String,
     pub tls_mode: RelayTlsMode,
-    /// Optional pinned long-term Ed25519 relay identity key (required in production Mode A).
+
     pub expected_relay_pub_key: Option<[u8; 32]>,
     pub invite_code: Option<String>,
     pub heartbeat_interval: Duration,
@@ -61,7 +59,6 @@ impl RelayClientConfig {
     }
 }
 
-/// Inbound events emitted by the relay transport task to `axon-core`.
 #[derive(Debug, Clone)]
 pub enum TransportEvent {
     Connected(RelayAuthResp),
@@ -72,7 +69,6 @@ pub enum TransportEvent {
     GoAway(GoAway),
 }
 
-/// Handle for sending frames over the managed relay connection.
 #[derive(Clone)]
 pub struct RelayClientHandle {
     outbound: PrioritySender<OuterFrame>,
@@ -88,7 +84,6 @@ impl RelayClientHandle {
         self.connected.load(Ordering::Acquire)
     }
 
-    /// Wait until the relay connection is authenticated (or shutdown).
     pub async fn wait_connected(&self, timeout: Duration) -> Result<(), TransportError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -144,7 +139,6 @@ impl RelayClientHandle {
     }
 }
 
-/// Spawn a managed TLS 1.3 relay connection loop with heartbeat and exponential backoff reconnect.
 pub fn spawn_relay_client(
     config: RelayClientConfig,
     signer: Arc<dyn RelayAuthSigner>,
@@ -228,7 +222,7 @@ async fn run_relay_loop(
                     .send(TransportEvent::Disconnected(reason.clone()))
                     .await;
                 debug!("relay disconnected ({reason}), reconnecting after {backoff:?}");
-                // Reset backoff if we had been connected successfully
+
                 backoff = config.reconnect_base;
             }
             Err(TransportError::DeviceRevoked(reason)) => {
@@ -249,7 +243,6 @@ async fn run_relay_loop(
             break;
         }
 
-        // Exponential backoff with +/-20% jitter
         let sleep_dur = jitter_duration(backoff);
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
@@ -290,7 +283,6 @@ async fn connect_and_run_once(
     let cert = signer.device_cert();
     let device_id = cert.device_id;
 
-    // 1. Send RELAY_HELLO
     let hello = RelayHello {
         protocol_version: PROTOCOL_VERSION,
         device_id,
@@ -306,7 +298,6 @@ async fn connect_and_run_once(
     )?;
     write_outer_frame(&mut tls, &hello_frame, RELAY_MAX_FRAME_PAYLOAD).await?;
 
-    // 2. Read RELAY_CHALLENGE
     let ch_frame = tokio::time::timeout(
         Duration::from_secs(10),
         read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
@@ -328,7 +319,6 @@ async fn connect_and_run_once(
     }
     let challenge: RelayChallenge = decode_cbor(&ch_frame.payload)?;
 
-    // Verify expected relay identity key if pinned, and always verify relay signature over challenge
     if let Some(expected_pub) = config.expected_relay_pub_key {
         if challenge.relay_pub_key != expected_pub {
             return Err(TransportError::RelayIdentityMismatch(
@@ -351,7 +341,6 @@ async fn connect_and_run_once(
         ));
     }
 
-    // 3. Send RELAY_AUTH
     let auth_signing = relay_auth_signing_bytes(
         &challenge.challenge_nonce,
         &challenge.relay_pub_key,
@@ -373,7 +362,6 @@ async fn connect_and_run_once(
     )?;
     write_outer_frame(&mut tls, &auth_frame, RELAY_MAX_FRAME_PAYLOAD).await?;
 
-    // 4. Read RELAY_AUTH_RESP
     let resp_frame = tokio::time::timeout(
         Duration::from_secs(10),
         read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
@@ -407,7 +395,7 @@ async fn connect_and_run_once(
     let (mut reader, mut writer) = tokio::io::split(tls);
     let mut ping_interval = tokio::time::interval(config.heartbeat_interval);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Consume immediate first tick
+
     ping_interval.tick().await;
 
     let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
@@ -523,7 +511,7 @@ async fn connect_and_run_once(
 fn jitter_duration(base: Duration) -> Duration {
     let mut byte = [0u8; 1];
     let _ = getrandom::fill(&mut byte);
-    // Scale in [0.85, 1.15]
+
     let factor = 0.85 + (byte[0] as f64 / 255.0) * 0.30;
     Duration::from_secs_f64(base.as_secs_f64() * factor)
 }

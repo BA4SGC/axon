@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
 
-/// Default per-session ring buffer size: 1 MiB (`docs/05-protocol-spec.md` §4.2).
 pub const DEFAULT_RING_BUFFER_CAP: usize = 1_048_576;
 
-/// Result of replaying buffered terminal output from a requested `last_offset`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySlice {
     pub start_offset: u64,
@@ -11,7 +9,6 @@ pub struct ReplaySlice {
     pub data: Vec<u8>,
 }
 
-/// Byte-offset-indexed ring buffer for seamless disconnect/reconnect terminal catch-up.
 #[derive(Debug)]
 pub struct OutputRingBuffer {
     cap: usize,
@@ -37,7 +34,6 @@ impl OutputRingBuffer {
         self.total_written.saturating_sub(self.buf.len() as u64)
     }
 
-    /// Append output bytes and return the starting `stream_offset` of this chunk.
     pub fn push(&mut self, data: &[u8]) -> u64 {
         let start = self.total_written;
         if data.is_empty() {
@@ -59,7 +55,6 @@ impl OutputRingBuffer {
         start
     }
 
-    /// Compute the exact byte slice to replay for a client reconnecting with `last_offset`.
     pub fn replay_from(&self, last_offset: Option<u64>) -> ReplaySlice {
         let earliest = self.earliest_offset();
         let current = self.total_written;
@@ -126,7 +121,6 @@ mod tests {
         assert!(r_end.data.is_empty());
         assert_eq!(r_end.skipped_bytes, 0);
 
-        // Overflow ring buffer
         let big = vec![b'X'; 1500];
         let start = rb.push(&big);
         assert_eq!(start, 12);

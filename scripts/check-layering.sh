@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Enforces the strict 7-layer dependency whitelist defined in docs/02-architecture.md §3.2.
-
 python3 - <<'EOF'
 import json
 import subprocess
@@ -18,7 +16,6 @@ packages_by_id = {p["id"]: p for p in meta["packages"]}
 workspace_member_ids = set(meta["workspace_members"])
 workspace_names = {packages_by_id[i]["name"] for i in workspace_member_ids}
 
-# Internal crate dependency whitelist (docs/02-architecture.md §3.2)
 INTERNAL_WHITELIST = {
     "axon-wire": set(),
     "axon-crypto": set(),
@@ -33,10 +30,8 @@ INTERNAL_WHITELIST = {
     "axon-relay": {"axon-wire", "axon-relay-core"},
 }
 
-# Integration test crates exempt from production layer whitelist
 TEST_ONLY_CRATES = {"axon-e2e"}
 
-# Forbidden transitive normal dependencies
 FORBIDDEN_TRANSITIVE = {
     "axon-wire": {
         "tokio", "mio", "socket2", "rustls", "tokio-rustls",
@@ -68,7 +63,6 @@ def collect_normal_transitive(root_id):
         if not node:
             continue
         for dep in node.get("deps", []):
-            # Check if this edge is a normal or build dependency (ignore dev-only)
             kinds = dep.get("dep_kinds", [])
             is_non_dev = any(k.get("kind") in (None, "build") for k in kinds)
             if not is_non_dev:
@@ -92,7 +86,6 @@ for pkg_id in workspace_member_ids:
 
     allowed = INTERNAL_WHITELIST[name]
     for dep in pkg["dependencies"]:
-        # Only check normal and build deps; dev-dependencies may use test helpers
         if dep.get("kind") == "dev":
             continue
         dep_name = dep["name"]

@@ -2,20 +2,15 @@ use snow::{Builder, HandshakeState, StatelessTransportState};
 
 use crate::{CryptoError, DeviceDhKey, ReplayWindow};
 
-/// Initial mutual-auth Noise handshake suite (`docs/03-identity-security-and-acl.md` §3.3).
 pub const NOISE_XX_PARAMS: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 
-/// Known-responder-key Noise handshake suite (first message MUST NOT carry side-effectful ops).
 pub const NOISE_IK_PARAMS: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 
-/// Noise protocol specification maximum message size (65535 bytes).
 const NOISE_MAX_MSG_LEN: usize = 65_535;
 const NOISE_TAG_LEN: usize = 16;
 
-/// Soft threshold well below `u64::MAX` to force rekeying before nonce exhaustion.
 const MAX_SEND_NONCE: u64 = 1u64 << 60;
 
-/// Interactive Noise handshake state (`XX` or `IK`).
 pub struct NoiseHandshake {
     state: HandshakeState,
 }
@@ -123,7 +118,6 @@ impl NoiseHandshake {
             .and_then(|s| s.try_into().ok())
     }
 
-    /// Transition completed handshake into explicit-nonce stateless transport mode.
     pub fn into_transport(self, session_epoch: u32) -> Result<NoiseTransport, CryptoError> {
         if !self.state.is_handshake_finished() {
             return Err(CryptoError::HandshakeIncomplete);
@@ -145,9 +139,6 @@ impl NoiseHandshake {
     }
 }
 
-/// Explicit 64-bit nonce Noise transport with RFC 6479 sliding anti-replay window.
-///
-/// Safe under multi-priority packet reordering (`P0`/`P1` overtaking `P3`).
 pub struct NoiseTransport {
     session_epoch: u32,
     remote_static: [u8; 32],
@@ -169,7 +160,6 @@ impl NoiseTransport {
         self.next_send_nonce >= MAX_SEND_NONCE
     }
 
-    /// Encrypt `plaintext` using the next strictly monotonic 64-bit nonce.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<(u64, Vec<u8>), CryptoError> {
         if self.next_send_nonce >= MAX_SEND_NONCE {
             return Err(CryptoError::NonceExhausted);
@@ -189,9 +179,6 @@ impl NoiseTransport {
         Ok((nonce, out))
     }
 
-    /// Decrypt `ciphertext` under explicit `nonce` with anti-replay protection.
-    ///
-    /// Window state is updated ONLY AFTER AEAD authentication succeeds.
     pub fn decrypt(&mut self, nonce: u64, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         if ciphertext.len() < NOISE_TAG_LEN || ciphertext.len() > NOISE_MAX_MSG_LEN {
             return Err(CryptoError::Noise("invalid ciphertext length".to_string()));
@@ -205,7 +192,6 @@ impl NoiseTransport {
             .map_err(|e| CryptoError::Noise(e.to_string()))?;
         out.truncate(len);
 
-        // Advance replay window strictly AFTER authentication passes.
         self.replay_window.accept(nonce)?;
         Ok(out)
     }
@@ -256,7 +242,6 @@ mod tests {
     fn noise_xx_out_of_order_p1_overtaking_p3_and_replay_blocked() {
         let (mut client, mut host) = complete_xx_pair(42);
 
-        // Simulate 20 P3 bulk chunks encrypted first, followed by 5 P1 terminal keystrokes
         let mut packets = Vec::new();
         for i in 0u32..25 {
             let msg = format!("packet-{i}").into_bytes();
@@ -264,18 +249,16 @@ mod tests {
             packets.push((nonce, ct, msg));
         }
 
-        // Deliver P1 packets (nonces 20..25) BEFORE P3 packets (nonces 0..20)
         for &(nonce, ref ct, ref expected) in &packets[20..25] {
             let pt = host.decrypt(nonce, ct).unwrap();
             assert_eq!(&pt, expected);
         }
-        // Now deliver earlier P3 packets in reverse order
+
         for &(nonce, ref ct, ref expected) in packets[0..20].iter().rev() {
             let pt = host.decrypt(nonce, ct).unwrap();
             assert_eq!(&pt, expected);
         }
 
-        // Replaying any packet MUST fail
         let (nonce, ref ct, _) = packets[10];
         assert!(matches!(
             host.decrypt(nonce, ct),
@@ -289,11 +272,9 @@ mod tests {
         let (n0, ct0) = client.encrypt(b"hello").unwrap();
         assert_eq!(host.decrypt(n0, &ct0).unwrap(), b"hello");
 
-        // Attacker injects forged packet with huge nonce 100_000
         let forged_ct = vec![0xAA; 32];
         assert!(host.decrypt(100_000, &forged_ct).is_err());
 
-        // Legitimate packet nonce 1 must STILL decrypt cleanly
         let (n1, ct1) = client.encrypt(b"still-alive").unwrap();
         assert_eq!(n1, 1);
         assert_eq!(host.decrypt(n1, &ct1).unwrap(), b"still-alive");

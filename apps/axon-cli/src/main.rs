@@ -30,36 +30,30 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Generate a new offline user root identity (`UserRootKey`)
+    #[command(about = "Generate a new offline user root identity")]
     InitUser {
-        /// Output TOML path (saved with 0600 permissions)
-        #[arg(long)]
+        #[arg(long, help = "Output TOML path (mode 0600)")]
         out: PathBuf,
     },
-    /// Generate and sign a new device bundle (`DeviceCert`) using a user root key
+    #[command(about = "Generate and sign a new device bundle using a user root key")]
     ProvisionDevice {
-        /// Path to user root key TOML
-        #[arg(long)]
+        #[arg(long, help = "Path to user root key TOML")]
         user_key: PathBuf,
-        /// Device role
-        #[arg(long, value_enum, default_value_t = RoleArg::Client)]
+        #[arg(long, value_enum, default_value_t = RoleArg::Client, help = "Device role")]
         role: RoleArg,
-        /// Certificate sequence number
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, help = "Certificate sequence number")]
         cert_seq: u64,
-        /// Validity period in days
-        #[arg(long, default_value_t = 365)]
+        #[arg(long, default_value_t = 365, help = "Validity period in days")]
         valid_days: u64,
-        /// Output device bundle TOML path (saved with 0600 permissions)
-        #[arg(long)]
+        #[arg(long, help = "Output device bundle TOML path (mode 0600)")]
         out: PathBuf,
     },
-    /// Remote terminal operations (`axond`)
+    #[command(about = "Remote terminal operations")]
     Term {
         #[command(subcommand)]
         action: TermCommands,
     },
-    /// Device management & revocation
+    #[command(about = "Device management and revocation")]
     Device {
         #[command(subcommand)]
         action: DeviceCommands,
@@ -75,114 +69,102 @@ enum RoleArg {
 
 #[derive(Debug, Args)]
 struct ConnectArgs {
-    /// Path to this client's device bundle TOML
-    #[arg(long)]
+    #[arg(long, help = "Path to device bundle TOML")]
     identity: PathBuf,
-    /// Relay address (`host:port`)
-    #[arg(long)]
+    #[arg(long, help = "Relay address (host:port)")]
     relay: String,
-    /// TLS server name
-    #[arg(long, default_value = "localhost")]
+    #[arg(long, default_value = "localhost", help = "TLS server name")]
     server_name: String,
-    /// SPKI SHA-256 hex pin(s) for Mode B (repeatable)
-    #[arg(long = "spki-pin")]
+    #[arg(long = "spki-pin", help = "SPKI SHA-256 hex pin(s) for Mode B")]
     spki_pins: Vec<String>,
-    /// Optional custom CA PEM for Mode A
-    #[arg(long)]
+    #[arg(long, help = "Optional custom CA PEM for Mode A")]
     ca_cert: Option<PathBuf>,
-    /// Optional pinned relay Ed25519 identity pubkey (64 hex chars)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Optional pinned relay Ed25519 identity pubkey (64 hex chars)"
+    )]
     relay_pubkey: Option<String>,
-    /// One-time invite code (first-time registration)
-    #[arg(long)]
+    #[arg(long, help = "One-time invite code for first-time registration")]
     invite: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
 enum TermCommands {
-    /// List persistent terminal sessions on a host
+    #[command(about = "List persistent terminal sessions on a host")]
     List {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Target host `DeviceID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target host DeviceID (Base32)")]
         host: String,
     },
-    /// Create and attach to a new interactive terminal session
+    #[command(about = "Create and attach to a new interactive terminal session")]
     New {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Target host `DeviceID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target host DeviceID (Base32)")]
         host: String,
-        /// Optional friendly session name
-        #[arg(long)]
+        #[arg(long, help = "Optional friendly session name")]
         name: Option<String>,
-        /// Attach in ReadOnly mode
-        #[arg(long)]
+        #[arg(long, help = "Attach in ReadOnly mode")]
         readonly: bool,
     },
-    /// Attach to an existing persistent terminal session
+    #[command(about = "Attach to an existing persistent terminal session")]
     Attach {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Target host `DeviceID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target host DeviceID (Base32)")]
         host: String,
-        /// Target `SessionID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target SessionID (Base32)")]
         session: String,
-        /// Attach in ReadOnly mode
-        #[arg(long)]
+        #[arg(long, help = "Attach in ReadOnly mode")]
         readonly: bool,
-        /// Optional last seen byte offset for exact catch-up replay
-        #[arg(long)]
+        #[arg(long, help = "Optional last seen byte offset for replay")]
         offset: Option<u64>,
     },
-    /// Close and terminate a remote terminal session
+    #[command(about = "Close and terminate a remote terminal session")]
     Close {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Target host `DeviceID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target host DeviceID (Base32)")]
         host: String,
-        /// Target `SessionID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target SessionID (Base32)")]
         session: String,
     },
-    /// Execute a single non-interactive command in a fresh remote shell session and print output
+    #[command(about = "Execute a single non-interactive command in a fresh remote shell session")]
     Exec {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Target host `DeviceID` (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target host DeviceID (Base32)")]
         host: String,
-        /// Shell command to execute on the remote host
-        #[arg(long)]
+        #[arg(long, help = "Shell command to execute on the remote host")]
         cmd: String,
-        /// Maximum seconds to wait for command completion
-        #[arg(long, default_value_t = 10)]
+        #[arg(
+            long,
+            default_value_t = 10,
+            help = "Maximum seconds to wait for completion"
+        )]
         timeout_secs: u64,
+        #[arg(
+            long,
+            help = "Keep the created session alive instead of closing after exec"
+        )]
+        keep_session: bool,
     },
 }
 
 #[derive(Debug, Subcommand)]
 enum DeviceCommands {
-    /// Revoke a lost or compromised device across relay and host(s)
+    #[command(about = "Revoke a lost or compromised device across relay and host(s)")]
     Revoke {
         #[command(flatten)]
         conn: ConnectArgs,
-        /// Path to user root key TOML
-        #[arg(long)]
+        #[arg(long, help = "Path to user root key TOML")]
         user_key: PathBuf,
-        /// Target `DeviceID` to revoke (Base32)
-        #[arg(long)]
+        #[arg(long, help = "Target DeviceID to revoke (Base32)")]
         target: String,
-        /// Strictly increasing revocation sequence number
-        #[arg(long)]
+        #[arg(long, help = "Strictly increasing revocation sequence number")]
         seq: u64,
-        /// Host `DeviceID`(s) to notify directly over E2E control channel
-        #[arg(long = "notify-host")]
+        #[arg(long = "notify-host", help = "Host DeviceID(s) to notify directly")]
         notify_hosts: Vec<String>,
     },
 }
@@ -370,6 +352,7 @@ async fn main() -> Result<()> {
                 host,
                 cmd,
                 timeout_secs,
+                keep_session,
             } => {
                 let host_id: DeviceId = host.parse().context("parse host DeviceID")?;
                 let node = connect_node(&conn).await?;
@@ -388,7 +371,7 @@ async fn main() -> Result<()> {
                     )
                     .await?;
                 let sentinel = "__AXON_EXEC_DONE__";
-                let script = format!("{cmd}; printf '\\n{sentinel}\\n'\n");
+                let script = format!("{cmd}; printf '\\n__AXON_EXEC_%s__\\n' DONE\n");
                 attached.write_input(script.as_bytes()).await?;
 
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
@@ -409,9 +392,14 @@ async fn main() -> Result<()> {
                         Ok(None) | Err(_) => break,
                     }
                 }
-                let _ = client
-                    .close_session(host_id, attached.session.session_id)
-                    .await;
+                if keep_session {
+                    eprintln!("SESSION_ID={}", attached.session.session_id);
+                    let _ = attached.detach().await;
+                } else {
+                    let _ = client
+                        .close_session(host_id, attached.session.session_id)
+                        .await;
+                }
                 node.shutdown();
             }
         },
@@ -490,12 +478,10 @@ async fn run_interactive_terminal(mut attached: AttachedTerminal) -> Result<()> 
                 let Some(bytes) = maybe_in else {
                     break;
                 };
-                // Ctrl+] (0x1D) detaches cleanly leaving remote session alive
                 if bytes.contains(&0x1D) {
                     let _ = attached.detach().await;
                     break;
                 }
-                // Ctrl+\ (0x1C) requests human control takeover
                 if bytes.contains(&0x1C) {
                     let _ = attached.change_mode(ModeChangeAction::RequestControl).await;
                     continue;

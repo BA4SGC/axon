@@ -5,7 +5,6 @@ use crate::{DeviceId, MsgId, UserId, WireError};
 
 pub const DEVICE_CERT_VERSION: u8 = 1;
 
-/// Device role embedded in `DeviceCert`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DeviceRole {
@@ -32,7 +31,6 @@ impl DeviceRole {
     }
 }
 
-/// Wire representation of a user-signed device certificate (`docs/05-protocol-spec.md` Appendix A.4).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct DeviceCert {
@@ -62,7 +60,6 @@ pub struct DeviceCert {
 }
 
 impl DeviceCert {
-    /// Deterministic 141-byte canonical signing payload (`docs/05-protocol-spec.md` Appendix A.2).
     pub fn signing_bytes(&self) -> [u8; 141] {
         device_cert_signing_bytes(
             self.version,
@@ -82,7 +79,6 @@ impl DeviceCert {
     }
 }
 
-/// Deterministic 141-byte `DeviceCert` signing payload.
 #[allow(clippy::too_many_arguments)]
 pub fn device_cert_signing_bytes(
     version: u8,
@@ -109,7 +105,6 @@ pub fn device_cert_signing_bytes(
     out
 }
 
-/// Wire representation of a user-signed device revocation record.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct DeviceRevocation {
@@ -127,7 +122,6 @@ pub struct DeviceRevocation {
 }
 
 impl DeviceRevocation {
-    /// Deterministic 69-byte canonical signing payload (`docs/05-protocol-spec.md` Appendix A.2).
     pub fn signing_bytes(&self) -> [u8; 69] {
         device_revocation_signing_bytes(
             self.user_id,
@@ -138,7 +132,6 @@ impl DeviceRevocation {
     }
 }
 
-/// Deterministic 69-byte `DeviceRevocation` signing payload.
 pub fn device_revocation_signing_bytes(
     user_id: UserId,
     revoked_device_id: DeviceId,
@@ -154,7 +147,6 @@ pub fn device_revocation_signing_bytes(
     out
 }
 
-/// Deterministic 79-byte `RelayChallenge` server signing payload.
 pub fn relay_challenge_signing_bytes(
     challenge_nonce: &[u8; 32],
     client_device_id: DeviceId,
@@ -168,7 +160,6 @@ pub fn relay_challenge_signing_bytes(
     out
 }
 
-/// Deterministic 98-byte `RelayAuth` client signing payload.
 pub fn relay_auth_signing_bytes(
     challenge_nonce: &[u8; 32],
     relay_pub_key: &[u8; 32],
@@ -182,7 +173,6 @@ pub fn relay_auth_signing_bytes(
     out
 }
 
-/// Identity payload embedded inside encrypted Noise handshake messages (`docs/05` Appendix A.3).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct HandshakeIdentity {
@@ -419,7 +409,6 @@ pub struct GoAway {
     pub message: Option<String>,
 }
 
-/// Exact 8-byte payload for `PING` and `PONG`.
 pub fn encode_ping_token(token: u64) -> Vec<u8> {
     token.to_be_bytes().to_vec()
 }

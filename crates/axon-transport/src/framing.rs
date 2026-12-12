@@ -3,8 +3,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::TransportError;
 
-/// Read a single `OuterFrame`, strictly validating magic, version, flags, and `max_payload_len`
-/// BEFORE allocating the payload buffer.
 pub async fn read_outer_frame<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_payload_len: usize,
@@ -19,7 +17,6 @@ pub async fn read_outer_frame<R: AsyncRead + Unpin>(
     Ok(OuterFrame { header, payload })
 }
 
-/// Write a single `OuterFrame` and flush immediately (preserving low-latency P0/P1 interactivity).
 pub async fn write_outer_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     frame: &OuterFrame,

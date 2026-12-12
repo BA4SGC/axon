@@ -26,40 +26,42 @@ enum BackendArg {
     about = "Axon host daemon (persistent remote terminal host with default-deny ACL)"
 )]
 struct Args {
-    /// Path to device identity TOML bundle (provisioned via `axon provision-device`)
-    #[arg(long)]
+    #[arg(long, help = "Path to device identity TOML bundle")]
     identity: PathBuf,
 
-    /// Relay address (host:port)
-    #[arg(long)]
+    #[arg(long, help = "Relay address (host:port)")]
     relay: String,
 
-    /// TLS server name (domain name or 'localhost' for self-signed)
-    #[arg(long, default_value = "localhost")]
+    #[arg(long, default_value = "localhost", help = "TLS server name")]
     server_name: String,
 
-    /// SPKI SHA-256 hex pin(s) for Mode B (repeatable: current & next)
-    #[arg(long = "spki-pin")]
+    #[arg(
+        long = "spki-pin",
+        help = "SPKI SHA-256 hex pin(s) for Mode B (repeatable)"
+    )]
     spki_pins: Vec<String>,
 
-    /// Optional custom CA PEM path for Mode A (WebPKI)
-    #[arg(long)]
+    #[arg(long, help = "Optional custom CA PEM path for Mode A")]
     ca_cert: Option<PathBuf>,
 
-    /// Optional pinned relay Ed25519 identity public key (64 hex chars)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Optional pinned relay Ed25519 identity public key (64 hex chars)"
+    )]
     relay_pubkey: Option<String>,
 
-    /// One-time invite code (required on first-time user registration)
-    #[arg(long)]
+    #[arg(long, help = "One-time invite code for first-time user registration")]
     invite: Option<String>,
 
-    /// Terminal session backend preference (default: tmux with native PTY fallback)
-    #[arg(long, value_enum, default_value_t = BackendArg::Tmux)]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = BackendArg::Tmux,
+        help = "Terminal session backend preference"
+    )]
     backend: BackendArg,
 
-    /// Default shell executable for spawned terminal sessions
-    #[arg(long)]
+    #[arg(long, help = "Default shell executable for spawned terminal sessions")]
     shell: Option<String>,
 }
 
@@ -90,6 +92,23 @@ fn parse_hex_32(label: &str, hex: &str) -> Result<[u8; 32]> {
     bytes
         .try_into()
         .map_err(|_| anyhow!("{label} must be exactly 32 bytes (64 hex chars)"))
+}
+
+async fn wait_shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => { res?; }
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -134,7 +153,6 @@ async fn main() -> Result<()> {
         relay_cfg.expected_relay_pub_key = Some(parse_hex_32("relay-pubkey", pk_hex)?);
     }
 
-    // Strict default-deny ACL owned by this user
     let acl = AclPolicy::new_default_deny(identity.user_id());
     let node = AxonNode::start(Arc::clone(&identity), acl, AxonNodeConfig::new(relay_cfg))?;
 
@@ -164,8 +182,8 @@ async fn main() -> Result<()> {
         info!(device_id = %node.device_id(), "axond online and accepting authorized sessions");
     }
 
-    tokio::signal::ctrl_c().await?;
-    info!("axond received Ctrl-C, shutting down");
+    wait_shutdown_signal().await?;
+    info!("axond received shutdown signal, shutting down");
     host_svc.shutdown_sessions();
     node.shutdown();
     Ok(())

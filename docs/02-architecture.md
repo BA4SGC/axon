@@ -87,9 +87,10 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 
 ### 3.3 强制手段
 
-1. **CI 依赖检查**：解析 workspace 依赖图对照 3.2 白名单。
-2. **crate 级隔离**：关键边界落到独立 crate，由编译器直接拦截越权访问。
-3. **`#![forbid(unsafe_code)]`**：默认全库开启，仅 `axon-sdk-ffi` 与必要的底层 PTY 适配显式例外并要求 `// SAFETY:` 注释。
+1. **CI 依赖检查**：`./scripts/check-layering.sh` 解析 workspace 依赖图对照 3.2 白名单。
+2. **CI 零注释守卫**：`./scripts/check-no-comments.sh` 强制检查全部源码、测试、脚本与配置无任何注释，所有说明统一沉淀到 `docs/`。
+3. **crate 级隔离**：关键边界落到独立 crate，由编译器直接拦截越权访问。
+4. **`#![forbid(unsafe_code)]`**：默认全库开启，仅 `axon-sdk-ffi` 与必要的底层系统适配显式例外，安全不变量须记录在 `docs/` 对应文档中。
 
 ## 4. 中继的最小依赖切面
 
@@ -97,39 +98,40 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 
 ## 5. 代码仓库目录蓝图
 
-进入 Phase 1 编码时按以下 Cargo Workspace 结构展开（当前阶段只有文档）：
+当前 Cargo Workspace 结构与远期规划目录如下：
 
 ```text
 /home/wanghao/work/axon/
 ├── Cargo.toml                    # Workspace 根配置
 ├── rust-toolchain.toml           # 锁定 Rust stable 工具链
-├── .github/workflows/ci.yml      # GitHub Actions: fmt, clippy, layering check, test, e2e
+├── .github/workflows/ci.yml      # GitHub Actions: no-comments, fmt, clippy, layering check, build, test
 ├── AGENTS.md
 ├── README.md
-├── docs/                         # 设计文档与 ADR（当前已建）
+├── docs/                         # 设计文档与 ADR（单一事实来源）
 ├── crates/
-│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors
-│   ├── axon-crypto/              # L1: 密钥、DeviceCert、Noise 显式 Nonce 传输
-│   ├── axon-transport/           # L2 (节点侧): TLS、Relay 客户端、LAN 直连、mDNS、QoS 队列
-│   ├── axon-relay-core/          # L2 (中继侧): 准入、路由表、离线信箱、配额与限流
-│   ├── axon-core/                # L3: 引擎内核、存储、ACL、会话与事件总线
-│   ├── axon-svc-im/              # L4: 单聊、群聊、带流控文件传输
-│   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁、Agent 适配
-│   └── axon-sdk-ffi/             # L5: 稳定 C ABI + cbindgen 生成 axon.h
+│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors（已落地）
+│   ├── axon-crypto/              # L1: 密钥、DeviceCert、Noise 显式 Nonce 传输（已落地）
+│   ├── axon-transport/           # L2 (节点侧): TLS、Relay 客户端、QoS 队列；LAN/mDNS（Phase 3）
+│   ├── axon-relay-core/          # L2 (中继侧): 准入、路由表、吊销、配额与限流；离线信箱（Phase 2）
+│   ├── axon-core/                # L3: 引擎内核、ACL、会话与事件总线（已落地）；加密存储（Phase 2）
+│   ├── axon-svc-im/              # L4: 单聊、群聊、文件传输（Phase 2/6）
+│   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁（已落地）；Agent 适配（Phase 2）
+│   └── axon-sdk-ffi/             # L5: 稳定 C ABI + cbindgen 生成 axon.h（Phase 4）
 ├── apps/
-│   ├── axon-relay/               # L6: 云中继二进制 (axon-relay)
-│   ├── axond/                    # L6: 主机守护进程二进制 (axond)
-│   ├── axon-cli/                 # L6: CLI + TUI 客户端二进制 (axon)
+│   ├── axon-relay/               # L6: 云中继二进制 (axon-relay，已落地并部署云端验证)
+│   ├── axond/                    # L6: 主机守护进程二进制 (axond，已落地)
+│   ├── axon-cli/                 # L6: CLI 客户端二进制 (axon，已落地；TUI Phase 3)
 │   ├── android/                  # L6: Kotlin + JNI 客户端（Phase 5）
 │   └── desktop/                  # L6: 桌面 GUI 客户端（Phase 6）
 ├── sdk/
-│   ├── include/                  # 生成的 C 头文件 (axon.h)
-│   └── examples/                 # C / Python / Kotlin 接入示例
+│   ├── include/                  # 生成的 C 头文件 (axon.h，Phase 4)
+│   └── examples/                 # C / Python / Kotlin 接入示例（Phase 4）
 ├── scripts/
-│   └── check-layering.sh         # 自动校验依赖白名单
+│   ├── check-layering.sh         # 自动校验 7 层依赖白名单
+│   └── check-no-comments.sh      # 自动校验全仓源码/测试/脚本零注释
 ├── tests/
-│   └── e2e/                      # 本机拉起 axon-relay + axond + axon 的全链路集成测试
-└── fuzz/                         # cargo-fuzz 目标（覆盖 axon-wire 与 axon-relay 解析入口）
+│   └── e2e/                      # 本机拉起 axon-relay + axond + axon 的全链路集成测试（已落地）
+└── fuzz/                         # cargo-fuzz 目标（Phase 6）
 ```
 
 ## 6. 三份独立演进的契约

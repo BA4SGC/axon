@@ -9,16 +9,12 @@ use tracing::{debug, info, warn};
 
 use crate::RemoteError;
 
-/// Host configuration preference for terminal session backend (`docs/adr/0006-terminal-session-backend.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendPreference {
-    /// Linux default: use `tmux` if available, else fall back to native PTY with warning.
     TmuxPreferred,
-    /// Force native PTY (useful for deterministic CI tests or hosts without `tmux`).
     NativePtyOnly,
 }
 
-/// Detect whether `tmux` is available on PATH.
 pub fn is_tmux_available() -> bool {
     Command::new("tmux")
         .arg("-V")
@@ -27,7 +23,6 @@ pub fn is_tmux_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Resolve effective backend kind based on preference and host capabilities.
 pub fn detect_backend_kind(pref: BackendPreference) -> TermBackendKind {
     match pref {
         BackendPreference::NativePtyOnly => TermBackendKind::NativePty,
@@ -55,7 +50,14 @@ pub struct SpawnOptions {
     pub shell: Option<String>,
 }
 
-/// Active handle to a running terminal session (either `tmux`-backed or native PTY-backed).
+#[derive(Debug, Clone)]
+pub struct DiscoveredSession {
+    pub session_id: SessionId,
+    pub tmux_name: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 pub struct SpawnedTerminal {
     pub backend_kind: TermBackendKind,
     pub tmux_session_name: Option<String>,
@@ -95,7 +97,12 @@ impl SpawnedTerminal {
         Ok(())
     }
 
-    /// Explicitly terminate the underlying session (including `tmux kill-session` if `tmux`-backed).
+    pub fn detach_bridge(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+        }
+    }
+
     pub fn kill(&self) {
         if let Some(ref tmux_name) = self.tmux_session_name {
             let _ = Command::new("tmux")
@@ -108,17 +115,22 @@ impl SpawnedTerminal {
     }
 }
 
-/// Trait abstracting host terminal session creation (`docs/06-remote-and-agent.md` §2.2).
 pub trait TerminalBackend: Send + Sync + 'static {
     fn kind(&self) -> TermBackendKind;
     fn spawn(&self, opts: &SpawnOptions) -> Result<SpawnedTerminal, RemoteError>;
-    /// Re-attach to a surviving `tmux` session after `axond` restart (no-op for native PTY).
-    fn discover_existing(&self) -> Vec<(String, u16, u16)> {
+    fn discover_existing(&self) -> Vec<DiscoveredSession> {
         Vec::new()
+    }
+    fn reattach_existing(
+        &self,
+        _discovered: &DiscoveredSession,
+    ) -> Result<(SpawnedTerminal, Vec<u8>), RemoteError> {
+        Err(RemoteError::Backend(
+            "backend does not support reattaching surviving sessions".to_string(),
+        ))
     }
 }
 
-/// Native PTY backend (`portable-pty`) — zero external dependencies, cross-platform fallback.
 pub struct NativePtyBackend;
 
 impl TerminalBackend for NativePtyBackend {
@@ -143,10 +155,6 @@ impl TerminalBackend for NativePtyBackend {
     }
 }
 
-/// `tmux`-backed persistent terminal backend (`docs/adr/0006-terminal-session-backend.md`).
-///
-/// Creates a detached `tmux` session (`axon-<short_id>`) so sessions survive `axond` restarts
-/// and can be attached directly via emergency SSH (`tmux attach -t axon-<short_id>`).
 pub struct TmuxBackend;
 
 impl TerminalBackend for TmuxBackend {
@@ -155,7 +163,7 @@ impl TerminalBackend for TmuxBackend {
     }
 
     fn spawn(&self, opts: &SpawnOptions) -> Result<SpawnedTerminal, RemoteError> {
-        let tmux_name = format!("axon-{}", opts.session_id.short_id());
+        let tmux_name = format!("axon-{}", opts.session_id);
         let cols_str = opts.cols.max(2).to_string();
         let rows_str = opts.rows.max(2).to_string();
 
@@ -186,7 +194,6 @@ impl TerminalBackend for TmuxBackend {
             )));
         }
 
-        // Attach to the detached tmux session over a local PTY bridge for exact raw streaming
         let mut attach_cmd = CommandBuilder::new("tmux");
         attach_cmd.args(["attach-session", "-t", &tmux_name]);
         attach_cmd.env("TERM", "xterm-256color");
@@ -201,7 +208,7 @@ impl TerminalBackend for TmuxBackend {
         )
     }
 
-    fn discover_existing(&self) -> Vec<(String, u16, u16)> {
+    fn discover_existing(&self) -> Vec<DiscoveredSession> {
         let Ok(out) = Command::new("tmux")
             .args([
                 "list-sessions",
@@ -220,14 +227,57 @@ impl TerminalBackend for TmuxBackend {
             .filter_map(|line| {
                 let mut parts = line.split_whitespace();
                 let name = parts.next()?;
-                if !name.starts_with("axon-") {
-                    return None;
-                }
+                let raw_id = name.strip_prefix("axon-")?;
+                let session_id: SessionId = raw_id.parse().ok()?;
                 let cols = parts.next()?.parse().unwrap_or(120);
                 let rows = parts.next()?.parse().unwrap_or(36);
-                Some((name.to_string(), cols, rows))
+                Some(DiscoveredSession {
+                    session_id,
+                    tmux_name: name.to_string(),
+                    cols,
+                    rows,
+                })
             })
             .collect()
+    }
+
+    fn reattach_existing(
+        &self,
+        discovered: &DiscoveredSession,
+    ) -> Result<(SpawnedTerminal, Vec<u8>), RemoteError> {
+        let snapshot = Command::new("tmux")
+            .args([
+                "capture-pane",
+                "-p",
+                "-e",
+                "-S",
+                "-200",
+                "-t",
+                &discovered.tmux_name,
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
+            .unwrap_or_default();
+
+        let mut attach_cmd = CommandBuilder::new("tmux");
+        attach_cmd.args(["attach-session", "-t", &discovered.tmux_name]);
+        attach_cmd.env("TERM", "xterm-256color");
+
+        let spawned = spawn_via_pty(
+            attach_cmd,
+            discovered.cols,
+            discovered.rows,
+            TermBackendKind::Tmux,
+            Some(discovered.tmux_name.clone()),
+        )?;
+        info!(
+            tmux_session = %discovered.tmux_name,
+            snapshot_bytes = snapshot.len(),
+            "reattached surviving tmux session after axond restart"
+        );
+        Ok((spawned, snapshot))
     }
 }
 
@@ -272,7 +322,6 @@ fn spawn_via_pty(
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(256);
 
-    // Blocking PTY reader thread forwards raw chunks to async runtime
     std::thread::Builder::new()
         .name("axon-pty-reader".to_string())
         .spawn(move || {

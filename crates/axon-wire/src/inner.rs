@@ -3,10 +3,8 @@ use minicbor::{Decode, Encode};
 use crate::cbor::vec_bytes16;
 use crate::WireError;
 
-/// Fixed 12-byte header of `InnerPacket` (`docs/05-protocol-spec.md` §3).
 pub const INNER_HEADER_LEN: usize = 12;
 
-/// Service namespace inside end-to-end encrypted `InnerPacket`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ServiceId {
     CoreControl,
@@ -39,7 +37,6 @@ impl ServiceId {
     }
 }
 
-/// Bitflags for `InnerPacket`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InnerFlags(u8);
 
@@ -73,7 +70,6 @@ impl InnerFlags {
     }
 }
 
-/// Decrypted end-to-end inner packet (`docs/05-protocol-spec.md` §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InnerPacket {
     pub service_id: ServiceId,
@@ -118,7 +114,6 @@ impl InnerPacket {
     }
 }
 
-/// Standard inner error codes (`docs/05-protocol-spec.md` Appendix A.5).
 pub mod inner_err {
     pub const ERR_INVALID_REQUEST: u16 = 1;
     pub const ERR_PERMISSION_DENIED: u16 = 12;
@@ -130,7 +125,6 @@ pub mod inner_err {
     pub const ERR_INTERNAL: u16 = 99;
 }
 
-/// Error response payload when `InnerFlags::IS_RESPONSE | InnerFlags::IS_ERROR` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct InnerError {
@@ -142,7 +136,6 @@ pub struct InnerError {
     pub message: String,
 }
 
-/// `CoreControl (0x01)` message type IDs.
 pub mod core_msg {
     pub const E2E_ACK: u16 = 0x0001;
     pub const PREKEY_SYNC: u16 = 0x0002;

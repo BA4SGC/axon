@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-/// Simple token bucket rate limiter (bytes/sec or requests/sec).
 #[derive(Debug, Clone)]
 pub struct TokenBucket {
     capacity: f64,
@@ -50,7 +49,7 @@ mod tests {
         let mut tb = TokenBucket::new(100.0, 50.0);
         assert!(tb.try_consume_at(60.0, start));
         assert!(!tb.try_consume_at(60.0, start));
-        // After 1 second, +50 tokens => 90 tokens available
+
         assert!(tb.try_consume_at(60.0, start + Duration::from_secs(1)));
     }
 }

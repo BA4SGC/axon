@@ -12,7 +12,6 @@ struct Shared<T> {
     closed: bool,
 }
 
-/// Bounded 4-level strict priority sender (`P0 > P1 > P2 > P3`).
 #[derive(Clone)]
 pub struct PrioritySender<T> {
     shared: Arc<Mutex<Shared<T>>>,
@@ -72,7 +71,6 @@ impl<T> PrioritySender<T> {
 }
 
 impl<T> PriorityReceiver<T> {
-    /// Pop the highest-priority pending item, waiting asynchronously if all queues are empty.
     pub async fn recv(&mut self) -> Option<(Priority, T)> {
         loop {
             let notified = self.notify.notified();

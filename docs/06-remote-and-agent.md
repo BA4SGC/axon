@@ -22,15 +22,15 @@
 
 | 方案 | 优点 | 硬边界 |
 |---|---|---|
-| **A. 以 `tmux` 为后端**（推荐用于 Linux 主机） | 1. **`axond` 崩溃、重启或升级时，终端里的任务和 Agent 不死**；<br>2. 出差遇到自研通道故障，经备用 SSH 登上去可直接 `tmux attach` 接管同一个现场 | 依赖本机安装 `tmux`（当前开发机尚未安装，Phase 0 一行命令可装）；不适用于 Windows 主机 |
+| **A. 以 `tmux` 为后端**（推荐用于 Linux 主机） | 1. **`axond` 崩溃、重启或升级时，终端里的任务和 Agent 不死**；<br>2. 出差遇到自研通道故障，经备用 SSH 登上去可直接 `tmux attach` 接管同一个现场 | 依赖本机安装 `tmux`（开发机已安装 `tmux 3.6` 并完成重启恢复验收）；不适用于 Windows 主机 |
 | **B. 守护进程自带原生 PTY**（`portable-pty`） | 零外部依赖；Linux/Windows 统一；直接拿到精确原始字节流 | **`axond` 一重启或崩溃，旗下全部 PTY 会话立即终止**；备用 SSH 无法附着同一会话 |
 
 设计上用 `TerminalBackend` trait 抽象隔离，不把上层绑死到某一种实现：
 
-- **Linux 主机**：默认推荐 `tmux` 后端，未安装 `tmux` 时允许配置回退到原生 PTY，启动日志明确提示“守护进程重启会销毁会话”。
+- **Linux 主机**：默认采用 `tmux` 后端，创建命名为 `axon-<SessionID>`（26 字符 Base32）的后台会话；`axond` 重启时自动发现并重新挂接全部存活的 `axon-*` 会话，同时抓取当前窗格内容填充环形缓冲。未安装 `tmux` 时自动回退到原生 PTY，并在启动日志提示“守护进程重启会销毁会话”。
 - **未来 Windows 主机**：走原生 ConPTY 后端。
 
-该选择记录在 `01-vision-and-scope.md` 的待确认项 `O-3` 与 [ADR-0006](adr/0006-terminal-session-backend.md)。
+该选择记录在 `01-vision-and-scope.md` 的已确认项 `O-3` 与 [ADR-0006](adr/0006-terminal-session-backend.md)。
 
 ## 3. “AI 操作”与“人工操作”的互斥仲裁
 

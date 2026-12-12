@@ -74,7 +74,6 @@ async fn collect_output_until(
     acc
 }
 
-/// Phase 1 Acceptance #1 & #2: Full TLS 1.3 + Noise_XX encrypted interactive shell closed loop.
 #[tokio::test]
 async fn e2e_encrypted_terminal_create_exec_and_close() {
     let relay = spawn_test_relay(&[("INV-ALICE", 1)]).await;
@@ -91,7 +90,6 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
             .unwrap(),
     );
 
-    // Start axond host node
     let host_node = AxonNode::start(
         Arc::clone(&host_dev),
         AclPolicy::new_default_deny(alice.user_id()),
@@ -111,7 +109,6 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
         .await
         .unwrap();
 
-    // Start owner's laptop client (same user, no second invite needed!)
     let client_node = AxonNode::start(
         Arc::clone(&laptop_dev),
         AclPolicy::new_default_deny(alice.user_id()),
@@ -141,7 +138,6 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
 
     assert_eq!(attached.current_access(), AttachMode::Control);
 
-    // Execute real command over E2E encrypted tunnel
     let sentinel = "AXON_E2E_VERIFIED_TOKEN_847291";
     attached
         .write_input(format!("echo {sentinel}\n").as_bytes())
@@ -153,7 +149,6 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
         "expected terminal output to contain sentinel, got: {output:?}"
     );
 
-    // List sessions shows our active session
     let list = term_client
         .list_sessions(host_node.device_id())
         .await
@@ -161,12 +156,10 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "e2e-shell");
 
-    // Verify relay forwarded P0 (handshake/control) & P1 (terminal stream) frames
     let metrics = relay.metrics();
     assert!(metrics.frames_forwarded[Priority::P0.index()] > 0);
     assert!(metrics.frames_forwarded[Priority::P1.index()] > 0);
 
-    // Cleanly close session
     let closed = term_client
         .close_session(host_node.device_id(), attached.session.session_id)
         .await
@@ -179,7 +172,6 @@ async fn e2e_encrypted_terminal_create_exec_and_close() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Acceptance #3: Disconnect & reconnect automatically re-attaches and catches up missed output via `last_offset`.
 #[tokio::test]
 async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
     let relay = spawn_test_relay(&[("INV-RECONN", 1)]).await;
@@ -216,7 +208,6 @@ async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
         .await
         .unwrap();
 
-    // First connection creates session and schedules output to happen AFTER client disconnects
     let client1_node = AxonNode::start(
         Arc::clone(&client_dev_1),
         AclPolicy::new_default_deny(alice.user_id()),
@@ -256,7 +247,6 @@ async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
     .await;
     assert!(before.contains("BEFORE_DROP_111"));
 
-    // Schedule delayed output, detach & completely kill client1_node to simulate hard disconnect/restart
     attached1
         .write_input(b"(sleep 0.35; echo WHILE_OFFLINE_222) &\n")
         .await
@@ -266,10 +256,8 @@ async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
     attached1.detach().await.unwrap();
     client1_node.shutdown();
 
-    // Wait while client is completely offline so shell writes WHILE_OFFLINE_222 into host ring buffer
     tokio::time::sleep(Duration::from_millis(600)).await;
 
-    // Reconnect from scratch with same device identity (fresh Noise_XX epoch) and attach with `saved_offset`
     let client_dev_2 = Arc::new(DeviceIdentity::from_persisted(&client_dev_persisted).unwrap());
     let client2_node = AxonNode::start(
         client_dev_2,
@@ -305,7 +293,6 @@ async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
         "expected missed offline output to replay seamlessly, got: {replayed:?}"
     );
 
-    // Interactive session still alive after reconnect
     attached2
         .write_input(b"echo AFTER_REATTACH_333\n")
         .await
@@ -324,7 +311,6 @@ async fn e2e_disconnect_reconnect_survives_and_catches_up_output() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (SI-3): Cross-user friend MUST receive ERR_PERMISSION_DENIED on all host terminal ops.
 #[tokio::test]
 async fn e2e_cross_user_friend_denied_terminal_access() {
     let relay = spawn_test_relay(&[("INV-ALICE", 1), ("INV-BOB", 1)]).await;
@@ -344,7 +330,6 @@ async fn e2e_cross_user_friend_denied_terminal_access() {
     );
     let bob_client = Arc::new(bob.provision_device(DeviceRole::Client, 86_400, 1).unwrap());
 
-    // Alice explicitly adds Bob as an IM friend — MUST STILL grant ZERO host permissions!
     let mut alice_acl = AclPolicy::new_default_deny(alice.user_id());
     alice_acl.add_friend(bob.user_id());
 
@@ -367,7 +352,6 @@ async fn e2e_cross_user_friend_denied_terminal_access() {
         .await
         .unwrap();
 
-    // Alice creates a session
     let alice_node = AxonNode::start(
         Arc::clone(&alice_laptop),
         AclPolicy::new_default_deny(alice.user_id()),
@@ -395,7 +379,6 @@ async fn e2e_cross_user_friend_denied_terminal_access() {
         .unwrap();
     let session_id = alice_sess.session.session_id;
 
-    // Bob connects and tries to list, create, and attach to Alice's host
     let bob_node = AxonNode::start(
         Arc::clone(&bob_client),
         AclPolicy::new_default_deny(bob.user_id()),
@@ -472,7 +455,6 @@ async fn e2e_cross_user_friend_denied_terminal_access() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (SI-2 / SI-4): Forging another device's `source_device_id` causes relay to disconnect immediately.
 #[tokio::test]
 async fn e2e_relay_disconnects_spoofed_source_device_id() {
     let relay = spawn_test_relay(&[("INV-SPOOF", 1)]).await;
@@ -488,7 +470,6 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
     );
     let impersonated = DeviceId::from_bytes([0x99; 16]);
 
-    // Connect victim via raw transport to observe if any spoofed frame ever arrives
     let victim_cfg = client_cfg_for_relay(&relay, Some("INV-SPOOF")).relay;
     let (victim_handle, mut victim_rx) =
         spawn_relay_client(victim_cfg, Arc::clone(&victim) as _).unwrap();
@@ -497,7 +478,6 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
         .await
         .unwrap();
 
-    // Connect attacker via raw transport and send ROUTE_UNICAST with forged source_device_id
     let attacker_cfg = client_cfg_for_relay(&relay, None).relay;
     let (attacker_handle, mut attacker_rx) =
         spawn_relay_client(attacker_cfg, Arc::clone(&attacker) as _).unwrap();
@@ -507,7 +487,7 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
         .unwrap();
 
     let forged = RouteUnicast {
-        source_device_id: impersonated, // FORGED! Does not match attacker's authenticated DeviceID!
+        source_device_id: impersonated,
         target_device_id: victim.device_id(),
         msg_id: MsgId::from_bytes(*Uuid::now_v7().as_bytes()),
         ttl_sec: 0,
@@ -520,7 +500,6 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
         .send_unicast(Priority::P1, FrameFlags::EMPTY, &forged)
         .unwrap();
 
-    // Relay MUST send GOAWAY(SpoofedSource) and disconnect attacker
     let mut got_spoof_goaway = false;
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -539,7 +518,6 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
     );
     assert!(relay.metrics().spoofed_source_disconnects >= 1);
 
-    // Victim MUST NOT receive the forged packet
     let victim_got_route = timeout(Duration::from_millis(300), async {
         while let Some(ev) = victim_rx.recv().await {
             if matches!(ev, TransportEvent::RouteUnicast(_)) {
@@ -560,8 +538,6 @@ async fn e2e_relay_disconnects_spoofed_source_device_id() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (SC-5 / SI-2):
-/// Multi-priority out-of-order (`P1` overtaking `P3`) decrypts cleanly AND replaying a used nonce is blocked.
 #[tokio::test]
 async fn e2e_out_of_order_p1_overtakes_p3_and_replay_blocked() {
     let relay = spawn_test_relay(&[("INV-OOO", 1)]).await;
@@ -599,14 +575,11 @@ async fn e2e_out_of_order_p1_overtakes_p3_and_replay_blocked() {
         .await
         .unwrap();
 
-    // Establish single E2E Noise session first
     sender
         .ensure_session(receiver.device_id(), Duration::from_secs(5))
         .await
         .unwrap();
 
-    // Queue a burst of P3 bulk packets followed immediately by P1 high-priority packets.
-    // The 4-level priority queue causes P1 packets (higher nonces!) to overtake P3 packets (lower nonces!).
     for i in 0u64..15 {
         let pkt = InnerPacket {
             service_id: ServiceId::CustomExtension(0xF0),
@@ -632,7 +605,6 @@ async fn e2e_out_of_order_p1_overtakes_p3_and_replay_blocked() {
             .unwrap();
     }
 
-    // All 20 packets MUST decrypt cleanly regardless of arrival order!
     let mut seen_seqs = Vec::new();
     for _ in 0..20 {
         let inc = timeout(Duration::from_secs(5), recv_custom.recv())
@@ -652,7 +624,6 @@ async fn e2e_out_of_order_p1_overtakes_p3_and_replay_blocked() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Arbitration Verification: AgentActive forces ReadOnly; client & host both block input until explicit Takeover.
 #[tokio::test]
 async fn e2e_readonly_and_agent_takeover_arbitration() {
     let relay = spawn_test_relay(&[("INV-ARB", 1)]).await;
@@ -731,23 +702,19 @@ async fn e2e_readonly_and_agent_takeover_arbitration() {
         .unwrap();
     let sid = att1.session.session_id;
 
-    // Host marks session as AgentActive
     assert!(host_svc.set_session_agent_active(sid));
 
-    // Device 2 attaches requesting Control -> MUST be downgraded to ReadOnly!
     let mut att2 = c2
         .attach_session(host_node.device_id(), sid, AttachMode::Control, None, None)
         .await
         .unwrap();
     assert_eq!(att2.current_access(), AttachMode::ReadOnly);
 
-    // 1. Client-side ReadOnly guard blocks input locally
     assert!(matches!(
         att2.write_input(b"echo blocked\n").await,
         Err(RemoteError::ReadOnlyLocalGuard)
     ));
 
-    // 2. Host-side guard ALSO blocks bypassed raw input and returns ERR_READ_ONLY_MODE
     c2.send_raw_input(host_node.device_id(), sid, b"echo host_blocked\n")
         .await
         .unwrap();
@@ -768,7 +735,6 @@ async fn e2e_readonly_and_agent_takeover_arbitration() {
         "host must reject raw write from ReadOnly device"
     );
 
-    // 3. Explicit Takeover succeeds and grants write lock to Device 2
     let note = att2
         .change_mode(ModeChangeAction::RequestControl)
         .await
@@ -788,7 +754,6 @@ async fn e2e_readonly_and_agent_takeover_arbitration() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (SI-5): Revoking a device immediately severs its active session and blocks reconnect.
 #[tokio::test]
 async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
     let relay = spawn_test_relay(&[("INV-REV", 1)]).await;
@@ -842,7 +807,6 @@ async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
         .await
         .unwrap();
 
-    // Lost phone connects and opens an active terminal session
     let phone_node = AxonNode::start(
         Arc::clone(&lost_phone),
         AclPolicy::new_default_deny(alice.user_id()),
@@ -873,13 +837,11 @@ async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
     let out = collect_output_until(&mut phone_sess.events, "ALIVE", Duration::from_secs(5)).await;
     assert!(out.contains("ALIVE"));
 
-    // Admin revokes lost_phone across BOTH relay AND axond!
     admin_node
         .revoke_device(&alice, lost_phone.device_id(), 1, &[host_node.device_id()])
         .await
         .unwrap();
 
-    // 1. Relay disconnects phone_node immediately
     let phone_disconnected = timeout(Duration::from_secs(3), async {
         while let Ok(ev) = phone_events.recv().await {
             if matches!(ev, NodeEvent::RelayDisconnected(_)) {
@@ -895,7 +857,6 @@ async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
         "revoked phone must be disconnected immediately by relay"
     );
 
-    // 2. Host receives DeviceRevoked event and evicts phone from active session
     let host_revoked = timeout(Duration::from_secs(3), async {
         while let Ok(ev) = host_events.recv().await {
             if matches!(ev, NodeEvent::DeviceRevoked(d) if d == lost_phone.device_id()) {
@@ -908,7 +869,6 @@ async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
     .unwrap_or(false);
     assert!(host_revoked, "axond must enforce DeviceRevoked immediately");
 
-    // 3. Lost phone attempting a brand new connection to relay MUST be permanently rejected!
     let phone_retry_dev = Arc::new(DeviceIdentity::from_persisted(&lost_phone_persisted).unwrap());
     let phone_retry = AxonNode::start(
         phone_retry_dev,
@@ -932,7 +892,6 @@ async fn e2e_device_revocation_cuts_active_session_and_blocks_reconnect() {
     relay.shutdown().await;
 }
 
-/// Dual SPKI pin rotation (`[wrong_old, current]`) and Relay Ed25519 identity key mismatch rejection.
 #[tokio::test]
 async fn e2e_dual_spki_pinning_and_relay_identity_check() {
     let relay = spawn_test_relay(&[("INV-TLS", 1)]).await;
@@ -942,7 +901,6 @@ async fn e2e_dual_spki_pinning_and_relay_identity_check() {
             .unwrap(),
     );
 
-    // 1. Dual SPKI pin list [old_dummy, current] succeeds cleanly
     let mut cfg_ok = RelayClientConfig::new(
         relay.addr.to_string(),
         RelayTlsMode::SpkiPins {
@@ -964,7 +922,6 @@ async fn e2e_dual_spki_pinning_and_relay_identity_check() {
         .unwrap();
     node_ok.shutdown();
 
-    // 2. Wrong relay Ed25519 identity pubkey fails challenge verification even with valid TLS pin
     let mut cfg_bad_id = RelayClientConfig::new(
         relay.addr.to_string(),
         RelayTlsMode::SpkiPins {
@@ -988,7 +945,6 @@ async fn e2e_dual_spki_pinning_and_relay_identity_check() {
     );
     node_bad_id.shutdown();
 
-    // 3. Wrong SPKI pin fails TLS handshake
     let cfg_bad_pin = RelayClientConfig::new(
         relay.addr.to_string(),
         RelayTlsMode::SpkiPins {
@@ -1014,7 +970,6 @@ async fn e2e_dual_spki_pinning_and_relay_identity_check() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (Rule 7): Relay immediately rejects frames exceeding 16 KiB BEFORE allocating.
 #[tokio::test]
 async fn e2e_relay_rejects_oversize_frame_above_16kib() {
     let relay = spawn_test_relay(&[]).await;
@@ -1030,7 +985,6 @@ async fn e2e_relay_rejects_oversize_frame_above_16kib() {
         .await
         .unwrap();
 
-    // Send ONLY a 16-byte header claiming payload_len = RELAY_MAX_FRAME_PAYLOAD + 1 (16,385 bytes)
     let bad_hdr = OuterHeader::new(
         FrameType::RelayHello,
         Priority::P0,
@@ -1042,7 +996,6 @@ async fn e2e_relay_rejects_oversize_frame_above_16kib() {
     tls.write_all(&bad_hdr).await.unwrap();
     tls.flush().await.unwrap();
 
-    // Relay MUST immediately respond with GOAWAY(FrameTooLarge) without waiting for payload bytes
     let resp = timeout(
         Duration::from_secs(3),
         read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
@@ -1057,7 +1010,6 @@ async fn e2e_relay_rejects_oversize_frame_above_16kib() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Security Verification (SI-2): Exact replayed (session_epoch, nonce, ciphertext) over live relay is blocked by RFC 6479 window.
 #[tokio::test]
 async fn e2e_live_nonce_replay_blocked_by_host() {
     let relay = spawn_test_relay(&[("INV-REPLAY", 1)]).await;
@@ -1083,7 +1035,6 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
         .await
         .unwrap();
 
-    // Drive Noise_XX manually over raw axon-transport so we can replay the exact encrypted RouteUnicast frame
     let (client_tx, mut client_rx) = spawn_relay_client(
         client_cfg_for_relay(&relay, None).relay,
         Arc::clone(&client_dev) as _,
@@ -1121,7 +1072,6 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
         )
         .unwrap();
 
-    // Receive Noise_XX step 2
     let step2_route = timeout(Duration::from_secs(5), async {
         while let Some(ev) = client_rx.recv().await {
             if let TransportEvent::RouteUnicast(r) = ev {
@@ -1166,7 +1116,6 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
 
     let mut transport = hs.into_transport(epoch).unwrap();
 
-    // Encrypt packet #1 (nonce=0) and packet #2 (nonce=1)
     let pkt0 = InnerPacket {
         service_id: ServiceId::CustomExtension(0xF1),
         msg_type: 1,
@@ -1205,7 +1154,6 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
         ciphertext: ct1,
     };
 
-    // Send pkt0, then REPLAY exact pkt0 again, then send pkt1
     client_tx
         .send_unicast(Priority::P1, FrameFlags::EMPTY, &route0)
         .unwrap();
@@ -1227,7 +1175,7 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
 
     assert_eq!(got_a.packet.seq, 10);
     assert_eq!(got_b.packet.seq, 11);
-    // No third duplicate packet delivered!
+
     assert!(
         timeout(Duration::from_millis(250), host_custom.recv())
             .await
@@ -1240,15 +1188,12 @@ async fn e2e_live_nonce_replay_blocked_by_host() {
     relay.shutdown().await;
 }
 
-/// Phase 1 Full Multi-Process Binary E2E + SI-1 Audit:
-/// Spawns actual compiled `axon-relay`, `axond`, and `axon` binaries and verifies zero terminal plaintext in relay logs.
 #[tokio::test]
 async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
     use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
-    // Locate target/debug binaries relative to workspace root
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let target_dir = manifest_dir
         .parent()
@@ -1270,7 +1215,6 @@ async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
     let host_file = tmp.path().join("host.toml");
     let client_file = tmp.path().join("client.toml");
 
-    // 1. Provision user, host, and client via real `axon` CLI binary
     assert!(Command::new(&cli_bin)
         .args(["init-user", "--out", user_file.to_str().unwrap()])
         .status()
@@ -1315,7 +1259,6 @@ async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
         .unwrap()
         .success());
 
-    // 2. Spawn real `axon-relay` child process and capture all logs for SI-1 verification
     let mut relay_child = Command::new(&relay_bin)
         .args(["--listen", "127.0.0.1:0", "--invite", "BIN-E2E-INV"])
         .env("RUST_LOG", "debug")
@@ -1354,7 +1297,6 @@ async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
         .recv_timeout(Duration::from_secs(5))
         .expect("relay startup info");
 
-    // 3. Spawn real `axond` daemon child process
     let mut axond_child = Command::new(&axond_bin)
         .args([
             "--identity",
@@ -1377,10 +1319,8 @@ async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
         .spawn()
         .unwrap();
 
-    // Give axond a moment to finish TLS + RELAY_AUTH
     tokio::time::sleep(Duration::from_millis(450)).await;
 
-    // 4. Run real `axon term exec` over encrypted tunnel with a unique secret plaintext sentinel
     let secret_plaintext = "AXON_SI1_SECRET_CANARY_94817263";
     let exec_out = Command::new(&cli_bin)
         .args([
@@ -1420,7 +1360,6 @@ async fn e2e_real_binaries_spawned_and_relay_logs_zero_plaintext() {
         "expected encrypted terminal output to contain secret canary, got: {cli_stdout:?}"
     );
 
-    // 5. SI-1 Verification: Relay logs at DEBUG level MUST NOT contain any terminal plaintext!
     let captured_relay_logs = relay_logs.lock().unwrap().clone();
     assert!(
         !captured_relay_logs.contains(secret_plaintext),
@@ -1432,7 +1371,7 @@ fn extract_kv(line: &str, key: &str) -> Option<String> {
     let idx = line.find(key)?;
     let rest = &line[idx + key.len()..];
     let val = rest.split_whitespace().next()?;
-    // Strip ANSI escape codes if tracing emitted color sequences
+
     let clean: String = val
         .chars()
         .take_while(|c| !c.is_control() && *c != ',')

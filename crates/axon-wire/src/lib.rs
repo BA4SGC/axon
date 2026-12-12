@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! L0 Wire Protocol codec for Axon.
-//!
-//! Strictly pure, deterministic, zero-IO, and zero-crypto.
-//! Authoritative specification: `docs/05-protocol-spec.md`.
-
 pub mod cbor;
 pub mod control;
 pub mod error;

@@ -16,9 +16,6 @@ fn golden_ping_outer_frame_exact_bytes() {
     .unwrap();
     let encoded = frame.encode(RELAY_MAX_FRAME_PAYLOAD).unwrap();
 
-    // Exact 24-byte wire representation:
-    // Magic "AX" (4158) | Ver (01) | Flags (00) | Type Ping (05) | Prio P0 (00) | Reserved (0000)
-    // CorrelationID (11223344) | PayloadLen (00000008) | Token (0102030405060708)
     let expected_hex = "415801000500000011223344000000080102030405060708";
     assert_eq!(HEXLOWER.encode(&encoded), expected_hex);
 
@@ -36,7 +33,7 @@ fn golden_route_unicast_65b_header_exact_bytes() {
         source_device_id: DeviceId::from_bytes([0x11; 16]),
         target_device_id: DeviceId::from_bytes([0x22; 16]),
         msg_id: MsgId::from_bytes([0x33; 16]),
-        ttl_sec: 3600, // 0x00000e10
+        ttl_sec: 3600,
         enc_mode: EncMode::NoiseTransport,
         session_epoch: 0xAABB_CCDD,
         nonce: 0x0000_0000_0000_002A,
@@ -46,21 +43,20 @@ fn golden_route_unicast_65b_header_exact_bytes() {
     assert_eq!(payload.len(), ROUTE_UNICAST_HEADER_LEN + 4);
 
     let expected_hex = concat!(
-        "11111111111111111111111111111111", // source_device_id (16B)
-        "22222222222222222222222222222222", // target_device_id (16B)
-        "33333333333333333333333333333333", // msg_id (16B)
-        "00000e10",                         // ttl_sec (4B)
-        "02",                               // enc_mode = NoiseTransport (1B)
-        "aabbccdd",                         // session_epoch (4B)
-        "000000000000002a",                 // nonce (8B)
-        "deadbeef"                          // ciphertext (4B)
+        "11111111111111111111111111111111",
+        "22222222222222222222222222222222",
+        "33333333333333333333333333333333",
+        "00000e10",
+        "02",
+        "aabbccdd",
+        "000000000000002a",
+        "deadbeef"
     );
     assert_eq!(HEXLOWER.encode(&payload), expected_hex);
 
     let decoded = RouteUnicast::decode(&payload).unwrap();
     assert_eq!(decoded, route);
 
-    // Wrap into outer frame with STORE_IF_OFFLINE | ACK_REQUIRED
     let frame = OuterFrame::new(
         FrameType::RouteUnicast,
         Priority::P1,
@@ -78,7 +74,7 @@ fn golden_route_unicast_65b_header_exact_bytes() {
 fn golden_inner_packet_and_term_data_exact_bytes() {
     let term_data = TermData {
         session_id: SessionId::from_bytes([0x55; 16]),
-        stream_offset: 1024, // 0x0000000000000400
+        stream_offset: 1024,
         data: b"ls -la\n".to_vec(),
     };
     let body = term_data.encode();
@@ -91,13 +87,13 @@ fn golden_inner_packet_and_term_data_exact_bytes() {
     };
     let encoded = inner.encode();
     let expected_hex = concat!(
-        "03",                               // ServiceID = RemoteTerminal
-        "0205",                             // MsgType = TERM_DATA
-        "00",                               // InnerFlags
-        "0000000000000007",                 // InnerSeq = 7
-        "55555555555555555555555555555555", // session_id
-        "0000000000000400",                 // stream_offset = 1024
-        "6c73202d6c610a"                    // "ls -la\n"
+        "03",
+        "0205",
+        "00",
+        "0000000000000007",
+        "55555555555555555555555555555555",
+        "0000000000000400",
+        "6c73202d6c610a"
     );
     assert_eq!(HEXLOWER.encode(&encoded), expected_hex);
 
@@ -255,7 +251,6 @@ fn golden_all_control_and_terminal_cbor_roundtrips() {
 
 #[test]
 fn golden_negative_vectors_rejected() {
-    // 1. Bad magic
     let mut bad_magic =
         OuterHeader::new(FrameType::Ping, Priority::P0, FrameFlags::EMPTY, 0, 0).encode();
     bad_magic[0] = 0x42;
@@ -264,7 +259,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::InvalidMagic(0x42, 0x58))
     );
 
-    // 2. Unsupported version
     let mut bad_ver =
         OuterHeader::new(FrameType::Ping, Priority::P0, FrameFlags::EMPTY, 0, 0).encode();
     bad_ver[2] = 0x02;
@@ -273,7 +267,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::UnsupportedVersion(0x02))
     );
 
-    // 3. Reserved flags set
     let mut bad_flags =
         OuterHeader::new(FrameType::Ping, Priority::P0, FrameFlags::EMPTY, 0, 0).encode();
     bad_flags[3] = 0x80;
@@ -282,7 +275,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::InvalidFlags(0x80))
     );
 
-    // 4. Unknown frame type
     let mut bad_ft =
         OuterHeader::new(FrameType::Ping, Priority::P0, FrameFlags::EMPTY, 0, 0).encode();
     bad_ft[4] = 0x99;
@@ -291,7 +283,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::UnknownFrameType(0x99))
     );
 
-    // 5. Invalid priority
     let mut bad_prio =
         OuterHeader::new(FrameType::Ping, Priority::P0, FrameFlags::EMPTY, 0, 0).encode();
     bad_prio[5] = 4;
@@ -300,7 +291,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::InvalidPriority(4))
     );
 
-    // 6. Exceeds RELAY_MAX_FRAME_PAYLOAD (16 KiB)
     let too_big_relay = OuterHeader::new(
         FrameType::RouteUnicast,
         Priority::P3,
@@ -316,10 +306,9 @@ fn golden_negative_vectors_rejected() {
             limit: RELAY_MAX_FRAME_PAYLOAD,
         })
     );
-    // Allowed on LAN up to 256 KiB
+
     assert!(OuterHeader::decode(&too_big_relay, MAX_FRAME_PAYLOAD).is_ok());
 
-    // 7. Exceeds global MAX_FRAME_PAYLOAD (256 KiB)
     let too_big_global = OuterHeader::new(
         FrameType::LanTransport,
         Priority::P3,
@@ -336,7 +325,6 @@ fn golden_negative_vectors_rejected() {
         })
     );
 
-    // 8. Truncated header
     assert!(matches!(
         OuterFrame::decode(&[0x41, 0x58, 0x01], RELAY_MAX_FRAME_PAYLOAD),
         Err(WireError::Truncated {
@@ -345,7 +333,6 @@ fn golden_negative_vectors_rejected() {
         })
     ));
 
-    // 9. Trailing garbage bytes
     let mut frame_bytes = OuterFrame::new(
         FrameType::Ping,
         Priority::P0,
@@ -362,7 +349,6 @@ fn golden_negative_vectors_rejected() {
         Err(WireError::TrailingBytes(1))
     );
 
-    // 10. Malformed CBOR
     assert!(matches!(
         decode_cbor::<RelayHello>(&[0xFF, 0x00, 0x01]),
         Err(WireError::CborDecode(_))

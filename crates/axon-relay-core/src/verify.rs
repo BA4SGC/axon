@@ -5,7 +5,6 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 const CLOCK_SKEW_TOLERANCE_SECS: u64 = 300;
 
-/// Derive `UserId` = `BLAKE3("axon-user-v1" || user_sign_pub)[0..16]`.
 pub fn derive_user_id(user_sign_pub: &[u8; 32]) -> UserId {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"axon-user-v1");
@@ -16,7 +15,6 @@ pub fn derive_user_id(user_sign_pub: &[u8; 32]) -> UserId {
     UserId::from_bytes(id)
 }
 
-/// Derive `DeviceId` = `BLAKE3("axon-dev-v1" || device_sign_pub)[0..16]`.
 pub fn derive_device_id(device_sign_pub: &[u8; 32]) -> DeviceId {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"axon-dev-v1");
@@ -35,7 +33,6 @@ pub fn verify_ed25519_strict(pub_key: &[u8; 32], message: &[u8], sig: &[u8; 64])
     vk.verify_strict(message, &signature).is_ok()
 }
 
-/// Verify `DeviceCert` structural integrity, ID derivations, validity window, and Ed25519 signature.
 pub fn verify_device_cert(
     user_pub_key: &[u8; 32],
     cert: &DeviceCert,
@@ -66,7 +63,6 @@ pub fn verify_device_cert(
     Ok(())
 }
 
-/// Verify `DeviceRevocation` signature against `user_pub_key`.
 pub fn verify_revocation_sig(
     user_pub_key: &[u8; 32],
     rev: &DeviceRevocation,
@@ -81,7 +77,6 @@ pub fn verify_revocation_sig(
     Ok(())
 }
 
-/// Verify `RelayAuth` client challenge-response Ed25519 signature.
 pub fn verify_client_auth_sig(
     device_sign_pub: &[u8; 32],
     challenge_nonce: &[u8; 32],

@@ -2,7 +2,6 @@ use minicbor::{Decode, Encode};
 
 use crate::{DeviceId, SessionId, WireError};
 
-/// `RemoteTerminal (0x03)` message type IDs (`docs/05-protocol-spec.md` §3.2).
 pub mod term_msg {
     pub const TERM_LIST: u16 = 0x0201;
     pub const TERM_CREATE: u16 = 0x0202;
@@ -226,8 +225,6 @@ pub struct TermDetachResp {
     pub session_id: SessionId,
 }
 
-/// Raw binary `TERM_DATA` (`0x0205`) payload (NOT CBOR):
-/// `session_id(16B) | stream_offset(8B BE) | data(...)`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermData {
     pub session_id: SessionId,

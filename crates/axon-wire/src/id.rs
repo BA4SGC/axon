@@ -23,7 +23,6 @@ macro_rules! define_id16 {
                 &self.0
             }
 
-            /// Short prefix for display / mDNS instance labels (first 8 lowercase Base32 chars).
             pub fn short_id(&self) -> String {
                 let full = self.to_string();
                 full[..8].to_string()

@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! L2 Node-side Transport & Path layer for Axon.
-//!
-//! Strictly depends only on `axon-wire` internally. Performs NO end-to-end decryption and understands
-//! NO business semantics (IM, terminal, Agent, ACL).
-
 pub mod error;
 pub mod framing;
 pub mod priority;

@@ -4,7 +4,6 @@ use axon_wire::{DeviceId, DeviceRevocation, UserId};
 use thiserror::Error;
 use tracing::{info, warn};
 
-/// Capability domains strictly matching `docs/03-identity-security-and-acl.md` §4.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capability {
     ImDirect,
@@ -18,7 +17,6 @@ pub enum Capability {
 }
 
 impl Capability {
-    /// Whether cross-user delegation is architecturally permitted (`docs/03` §4.1).
     pub const fn allows_cross_user(self) -> bool {
         !matches!(self, Self::HostAgentApprove | Self::HostFileRw)
     }
@@ -55,7 +53,6 @@ pub enum AclError {
     StaleRevocationSeq { actual: u64, current: u64 },
 }
 
-/// Tracks revoked devices per user with strictly monotonic sequence numbers.
 #[derive(Debug, Default, Clone)]
 pub struct RevocationStore {
     revoked: HashMap<UserId, HashSet<DeviceId>>,
@@ -67,7 +64,6 @@ impl RevocationStore {
         Self::default()
     }
 
-    /// Record a verified `DeviceRevocation`. Caller MUST have verified signature first!
     pub fn record_verified(&mut self, rev: &DeviceRevocation) -> Result<(), AclError> {
         let current = self.max_seq.get(&rev.user_id).copied().unwrap_or(0);
         if rev.seq <= current {
@@ -91,20 +87,14 @@ impl RevocationStore {
     }
 }
 
-/// Local default-deny ACL policy enforced authoritatively on `axond` (`docs/03` §4.2).
-///
-/// Key security invariants (`SI-3`):
-/// - Friends and group members NEVER receive implicit host capabilities.
-/// - `HostAgentApprove` and `HostFileRw` are hard-blocked from cross-user grants.
-/// - Revoked devices are immediately rejected even if they belong to the host owner.
 #[derive(Debug, Clone)]
 pub struct AclPolicy {
     owner_user_id: UserId,
-    /// Optional explicit allow-list of owner devices; if `None`, all non-revoked owner devices are allowed.
+
     owner_allowed_devices: Option<HashSet<DeviceId>>,
-    /// Explicit cross-user device grants (only for capabilities where `allows_cross_user() == true`).
+
     cross_user_grants: HashMap<(UserId, DeviceId), HashSet<Capability>>,
-    /// Known friends (grants ONLY `ImDirect`, NEVER any `Host*` capability!).
+
     friends: HashSet<UserId>,
 }
 
@@ -122,17 +112,14 @@ impl AclPolicy {
         self.owner_user_id
     }
 
-    /// Restrict owner access to a specific set of high-trust device IDs.
     pub fn restrict_owner_devices(&mut self, devices: impl IntoIterator<Item = DeviceId>) {
         self.owner_allowed_devices = Some(devices.into_iter().collect());
     }
 
-    /// Register a friend user (grants ONLY IM messaging, NEVER host access).
     pub fn add_friend(&mut self, friend_user_id: UserId) {
         self.friends.insert(friend_user_id);
     }
 
-    /// Explicitly grant a permitted capability to another user's specific device.
     pub fn grant_cross_user(
         &mut self,
         user_id: UserId,
@@ -149,7 +136,6 @@ impl AclPolicy {
         Ok(())
     }
 
-    /// Authoritatively authorize a request from a cryptographically verified `(user_id, device_id)`.
     pub fn authorize(
         &self,
         revocations: &RevocationStore,
@@ -231,12 +217,10 @@ mod tests {
         acl.add_friend(friend);
         let rev = RevocationStore::new();
 
-        // Friend CAN send IM direct
         assert!(acl
             .authorize(&rev, friend, friend_dev, Capability::ImDirect, "chat")
             .is_ok());
 
-        // Friend CANNOT touch ANY host capability
         for cap in [
             Capability::HostPresence,
             Capability::HostTerminalView,
@@ -251,7 +235,6 @@ mod tests {
             ));
         }
 
-        // Owner CAN access host
         assert!(acl
             .authorize(
                 &rev,
@@ -278,7 +261,7 @@ mod tests {
             acl.grant_cross_user(friend, friend_dev, Capability::HostFileRw),
             Err(AclError::CrossUserForbidden(Capability::HostFileRw))
         );
-        // Explicit read-only view grant works
+
         assert!(acl
             .grant_cross_user(friend, friend_dev, Capability::HostTerminalView)
             .is_ok());

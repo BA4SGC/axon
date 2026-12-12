@@ -29,14 +29,14 @@ use x509_parser::prelude::FromDer;
 #[derive(Debug, Clone)]
 pub struct RelayServerConfig {
     pub listen_addr: SocketAddr,
-    /// Optional relay identity Ed25519 seed (32 bytes); generated randomly if None.
+
     pub identity_seed: Option<[u8; 32]>,
-    /// Optional TLS cert & private key PEM bytes; generates self-signed cert if None.
+
     pub tls_cert_pem: Option<Vec<u8>>,
     pub tls_key_pem: Option<Vec<u8>>,
-    /// Subject Alternative Names used when generating a self-signed cert.
+
     pub self_signed_sans: Vec<String>,
-    /// Pre-seeded invite codes: `(code, remaining_uses, quota)`.
+
     pub invites: Vec<(String, u32, QuotaTemplate)>,
 }
 
@@ -200,7 +200,14 @@ impl SharedRelay {
     }
 }
 
-/// Start the TLS 1.3 `axon-relay` server.
+pub fn generate_self_signed_tls_pem(sans: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let certified = rcgen::generate_simple_self_signed(sans.to_vec())
+        .context("generate self-signed relay TLS cert")?;
+    let cert_pem = certified.cert.pem().into_bytes();
+    let key_pem = certified.signing_key.serialize_pem().into_bytes();
+    Ok((cert_pem, key_pem))
+}
+
 pub async fn start_relay_server(config: RelayServerConfig) -> Result<RunningRelay> {
     let identity = match config.identity_seed {
         Some(seed) => RelayIdentityKey::from_secret_bytes(&seed),
@@ -298,7 +305,7 @@ pub async fn start_relay_server(config: RelayServerConfig) -> Result<RunningRela
                 }
             }
         }
-        // Kick all connected peers gracefully
+
         if let Ok(mut map) = shared_loop.peers.lock() {
             for (_, p) in map.drain() {
                 p.kick(GoAwayReason::NormalShutdown);
@@ -351,7 +358,6 @@ async fn handle_connection(
         .context("TLS handshake timeout")?
         .context("TLS handshake failed")?;
 
-    // 1. Read RELAY_HELLO
     let hello_frame =
         match tokio::time::timeout(Duration::from_secs(10), read_relay_frame(&mut tls)).await {
             Ok(Ok(f)) => f,
@@ -384,7 +390,7 @@ async fn handle_connection(
     }
 
     let now = unix_now();
-    // 2. Issue RELAY_CHALLENGE
+
     let challenge = {
         let st = shared.state.lock().map_err(|_| anyhow!("state poisoned"))?;
         st.issue_challenge(hello.device_id, now)?
@@ -398,7 +404,6 @@ async fn handle_connection(
     )?;
     write_relay_frame(&mut tls, &ch_frame).await?;
 
-    // 3. Read RELAY_AUTH
     let auth_frame = tokio::time::timeout(Duration::from_secs(10), read_relay_frame(&mut tls))
         .await
         .context("RELAY_AUTH timeout")??;
@@ -556,7 +561,7 @@ async fn run_authenticated_session(
                 FrameType::Pong => {}
                 FrameType::RouteUnicast => {
                     let route = RouteUnicast::decode(&frame.payload)?;
-                    // Strict anti-spoofing validation
+
                     let spoof_check = {
                         let mut st = shared.state.lock().map_err(|_| anyhow!("state poisoned"))?;
                         st.validate_unicast_source(device_id, &route)
@@ -571,7 +576,6 @@ async fn run_authenticated_session(
                         return Err(anyhow!("spoofed source_device_id"));
                     }
 
-                    // P3 rate limiting on 3Mbps relay
                     if frame.header.priority == Priority::P3 {
                         let allowed = {
                             let mut st =

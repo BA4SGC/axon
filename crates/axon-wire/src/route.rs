@@ -1,9 +1,7 @@
 use crate::{DeviceId, MsgId, WireError};
 
-/// Fixed binary header length of `ROUTE_UNICAST` payload (65 bytes).
 pub const ROUTE_UNICAST_HEADER_LEN: usize = 65;
 
-/// Encryption mode byte inside `ROUTE_UNICAST` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum EncMode {
@@ -27,10 +25,6 @@ impl EncMode {
     }
 }
 
-/// Payload of `FrameType::RouteUnicast (0x10)`.
-///
-/// Binary layout (`docs/05-protocol-spec.md` §2.4):
-/// `source_device_id(16B) | target_device_id(16B) | msg_id(16B) | ttl_sec(4B) | enc_mode(1B) | session_epoch(4B) | nonce(8B) | ciphertext(...)`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteUnicast {
     pub source_device_id: DeviceId,
@@ -91,7 +85,6 @@ impl RouteUnicast {
     }
 }
 
-/// Noise handshake pattern identifier inside `EncMode::NoiseHandshake`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum NoisePatternKind {
@@ -116,9 +109,6 @@ impl NoisePatternKind {
     }
 }
 
-/// Envelope carried inside `RouteUnicast::ciphertext` when `enc_mode == EncMode::NoiseHandshake`.
-///
-/// Layout (`docs/05-protocol-spec.md` Appendix A.3): `pattern(1B) || step(1B) || message(...)`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoiseHandshakeEnvelope {
     pub pattern: NoisePatternKind,
@@ -175,10 +165,6 @@ impl NoiseHandshakeEnvelope {
     }
 }
 
-/// Deterministic 49-byte Noise prologue binding `session_epoch`, `initiator`, and `responder`.
-///
-/// Layout (`docs/05-protocol-spec.md` Appendix A.3):
-/// `b"axon-noise-v1" (13B) || session_epoch(4B BE) || initiator(16B) || responder(16B)`
 pub fn noise_prologue(session_epoch: u32, initiator: DeviceId, responder: DeviceId) -> [u8; 49] {
     let mut out = [0u8; 49];
     out[0..13].copy_from_slice(b"axon-noise-v1");

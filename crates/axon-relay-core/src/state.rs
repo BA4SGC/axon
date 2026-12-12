@@ -12,7 +12,6 @@ use crate::rate_limit::TokenBucket;
 use crate::verify::{verify_client_auth_sig, verify_device_cert, verify_revocation_sig};
 use crate::RelayCoreError;
 
-/// Long-term Ed25519 identity key for `axon-relay` (decoupled from TLS certificate lifecycle).
 pub struct RelayIdentityKey {
     signing: SigningKey,
 }
@@ -65,7 +64,6 @@ impl RelayIdentityKey {
     }
 }
 
-/// Per-user default resource quotas (`docs/04-network-and-discovery.md` §3.3).
 #[derive(Debug, Clone, Copy)]
 pub struct QuotaTemplate {
     pub max_devices: usize,
@@ -77,7 +75,7 @@ impl Default for QuotaTemplate {
     fn default() -> Self {
         Self {
             max_devices: 10,
-            p3_rate_limit_bps: 120_000, // ~1 Mbps default P3 cap on 3Mbps relay
+            p3_rate_limit_bps: 120_000,
             max_frame_payload: RELAY_MAX_FRAME_PAYLOAD as u32,
         }
     }
@@ -115,7 +113,6 @@ pub struct AuthOutcome {
     pub quota: QuotaTemplate,
 }
 
-/// Pure relay admission, revocation, anti-spoofing, and quota state.
 pub struct RelayState {
     identity: RelayIdentityKey,
     invites: HashMap<String, InviteSpec>,
@@ -157,7 +154,6 @@ impl RelayState {
         self.identity.issue_challenge(client_device_id, now_unix)
     }
 
-    /// Authenticate a connecting device using `RELAY_AUTH` against its issued challenge.
     pub fn authenticate_device(
         &mut self,
         expected_device_id: DeviceId,
@@ -226,7 +222,6 @@ impl RelayState {
             });
         }
 
-        // First-time user registration requires a valid invite code.
         let invite_code =
             auth.invite_code
                 .as_deref()
@@ -283,8 +278,6 @@ impl RelayState {
         }
     }
 
-    /// Enforce anti-spoofing rule (`docs/05-protocol-spec.md` §2.4):
-    /// `route.source_device_id` MUST equal the authenticated connection's `DeviceId`.
     pub fn validate_unicast_source(
         &mut self,
         authenticated_device: DeviceId,
@@ -300,7 +293,6 @@ impl RelayState {
         Ok(())
     }
 
-    /// Check P3 bulk rate limit for a sender device.
     pub fn check_p3_rate_limit(&mut self, sender_device: DeviceId, payload_bytes: usize) -> bool {
         let Some(user_id) = self.device_to_user.get(&sender_device).copied() else {
             return false;
@@ -315,7 +307,6 @@ impl RelayState {
         allowed
     }
 
-    /// Verify and apply a user-signed `DeviceRevocation`.
     pub fn apply_revocation(
         &mut self,
         caller_user_id: UserId,
@@ -417,7 +408,6 @@ mod tests {
         let (user_id, dev1_id, cert1) = make_signed_device(&user_sk, &dev1_sk, now);
         let (_, dev2_id, cert2) = make_signed_device(&user_sk, &dev2_sk, now);
 
-        // Missing invite rejected
         let ch = state.issue_challenge(dev1_id, now).unwrap();
         let auth_msg = relay_auth_signing_bytes(&ch.challenge_nonce, &ch.relay_pub_key, dev1_id);
         let client_sig = dev1_sk.sign(&auth_msg).to_bytes();
@@ -435,7 +425,6 @@ mod tests {
             })
         ));
 
-        // Valid invite registers user + dev1
         let ok_auth = RelayAuth {
             invite_code: Some("INV-123".to_string()),
             ..bad_auth
@@ -444,7 +433,6 @@ mod tests {
             .authenticate_device(dev1_id, &ch.challenge_nonce, &ok_auth, now)
             .is_ok());
 
-        // Second device of same user joins without needing invite
         let ch2 = state.issue_challenge(dev2_id, now).unwrap();
         let auth_msg2 = relay_auth_signing_bytes(&ch2.challenge_nonce, &ch2.relay_pub_key, dev2_id);
         let auth2 = RelayAuth {
@@ -457,9 +445,8 @@ mod tests {
             .authenticate_device(dev2_id, &ch2.challenge_nonce, &auth2, now)
             .is_ok());
 
-        // Spoofed source_device_id detected
         let spoof_route = RouteUnicast {
-            source_device_id: dev2_id, // dev1 claiming to be dev2!
+            source_device_id: dev2_id,
             target_device_id: dev1_id,
             msg_id: MsgId::from_bytes([1; 16]),
             ttl_sec: 0,
@@ -473,7 +460,6 @@ mod tests {
             Err(RelayCoreError::SpoofedSource { .. })
         ));
 
-        // Revoke dev2
         let mut rev = DeviceRevocation {
             user_id,
             revoked_device_id: dev2_id,
@@ -486,7 +472,6 @@ mod tests {
         assert_eq!(state.apply_revocation(user_id, &rev).unwrap(), dev2_id);
         assert!(state.is_device_revoked(user_id, dev2_id));
 
-        // Revoked dev2 can no longer authenticate
         let ch3 = state.issue_challenge(dev2_id, now).unwrap();
         let auth_msg3 = relay_auth_signing_bytes(&ch3.challenge_nonce, &ch3.relay_pub_key, dev2_id);
         let auth3 = RelayAuth {

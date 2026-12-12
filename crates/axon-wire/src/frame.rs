@@ -1,21 +1,15 @@
 use crate::WireError;
 
-/// Outer transport frame magic: ASCII "AX" (0x4158).
 pub const MAGIC: [u8; 2] = [0x41, 0x58];
 
-/// Current wire protocol major version.
 pub const PROTOCOL_VERSION: u8 = 0x01;
 
-/// Fixed outer frame header size in bytes.
 pub const OUTER_HEADER_LEN: usize = 16;
 
-/// Maximum outer frame payload on the 3Mbps cloud relay path (16 KiB).
 pub const RELAY_MAX_FRAME_PAYLOAD: usize = 16_384;
 
-/// Maximum outer frame payload on LAN direct path and global decoder hard cap (256 KiB).
 pub const MAX_FRAME_PAYLOAD: usize = 262_144;
 
-/// Outer frame bitflags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FrameFlags(u8);
 
@@ -50,7 +44,6 @@ impl FrameFlags {
     }
 }
 
-/// Outer transport frame type (`docs/05-protocol-spec.md` §2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum FrameType {
@@ -98,7 +91,6 @@ impl FrameType {
     }
 }
 
-/// Four-level strict scheduling priority (`P0` highest, `P3` lowest).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Priority {
@@ -130,7 +122,6 @@ impl Priority {
     }
 }
 
-/// Fixed 16-byte outer transport frame header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OuterHeader {
     pub version: u8,
@@ -175,7 +166,6 @@ impl OuterHeader {
         buf
     }
 
-    /// Parse and strictly validate the 16-byte header BEFORE any payload allocation.
     pub fn decode(bytes: &[u8], max_payload_len: usize) -> Result<Self, WireError> {
         if bytes.len() < OUTER_HEADER_LEN {
             return Err(WireError::Truncated {
@@ -217,7 +207,6 @@ impl OuterHeader {
     }
 }
 
-/// Complete outer transport frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OuterFrame {
     pub header: OuterHeader,
@@ -264,7 +253,6 @@ impl OuterFrame {
         Ok(out)
     }
 
-    /// Decode a single complete frame from `bytes`, enforcing `max_payload_len` and rejecting trailing bytes.
     pub fn decode(bytes: &[u8], max_payload_len: usize) -> Result<Self, WireError> {
         let header = OuterHeader::decode(bytes, max_payload_len)?;
         let expected_total = OUTER_HEADER_LEN + header.payload_len as usize;

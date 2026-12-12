@@ -7,14 +7,12 @@ use zeroize::Zeroizing;
 
 use crate::CryptoError;
 
-/// Fill a fixed byte array from the OS CSPRNG.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     let mut buf = [0u8; N];
     getrandom::fill(&mut buf).map_err(|e| CryptoError::RandomFailed(e.to_string()))?;
     Ok(buf)
 }
 
-/// Generate a non-zero random `u32` (used for Noise `session_epoch`).
 pub fn random_u32_nonzero() -> Result<u32, CryptoError> {
     loop {
         let bytes = random_bytes::<4>()?;
@@ -25,7 +23,6 @@ pub fn random_u32_nonzero() -> Result<u32, CryptoError> {
     }
 }
 
-/// Derive 128-bit `UserID` bytes: `BLAKE3("axon-user-v1" || user_sign_pub)[0..16]`.
 pub fn derive_user_id(user_sign_pub: &[u8; 32]) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"axon-user-v1");
@@ -36,7 +33,6 @@ pub fn derive_user_id(user_sign_pub: &[u8; 32]) -> [u8; 16] {
     id
 }
 
-/// Derive 128-bit `DeviceID` bytes: `BLAKE3("axon-dev-v1" || device_sign_pub)[0..16]`.
 pub fn derive_device_id(device_sign_pub: &[u8; 32]) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"axon-dev-v1");
@@ -47,7 +43,6 @@ pub fn derive_device_id(device_sign_pub: &[u8; 32]) -> [u8; 16] {
     id
 }
 
-/// Verify an Ed25519 signature strictly.
 pub fn verify_ed25519(
     pub_key: &[u8; 32],
     message: &[u8],
@@ -59,7 +54,6 @@ pub fn verify_ed25519(
         .map_err(|_| CryptoError::SignatureInvalid)
 }
 
-/// Compute an order-independent human-verifiable safety code for two users' public keys.
 pub fn compute_safety_code(pub_a: &[u8; 32], pub_b: &[u8; 32]) -> String {
     let (first, second) = if pub_a <= pub_b {
         (pub_a, pub_b)
@@ -72,7 +66,7 @@ pub fn compute_safety_code(pub_a: &[u8; 32], pub_b: &[u8; 32]) -> String {
     hasher.update(second);
     let hash = hasher.finalize();
     let raw = BASE32_NOPAD.encode(&hash.as_bytes()[..15]);
-    // Group into 6 groups of 4 chars: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
+
     raw.as_bytes()
         .chunks(4)
         .map(|c| std::str::from_utf8(c).unwrap_or(""))
@@ -80,7 +74,6 @@ pub fn compute_safety_code(pub_a: &[u8; 32], pub_b: &[u8; 32]) -> String {
         .join("-")
 }
 
-/// Long-term user root Ed25519 key (signs `DeviceCert` and `DeviceRevocation`).
 pub struct UserRootKey {
     signing: SigningKey,
 }
@@ -122,7 +115,6 @@ impl UserRootKey {
     }
 }
 
-/// Per-device Ed25519 signing key (used exclusively for authentication & signing, never DH).
 pub struct DeviceSignKey {
     signing: SigningKey,
 }
@@ -164,7 +156,6 @@ impl DeviceSignKey {
     }
 }
 
-/// Per-device X25519 static key (used exclusively for Noise DH key agreement, never signing).
 pub struct DeviceDhKey {
     secret: StaticSecret,
 }
@@ -198,7 +189,6 @@ impl DeviceDhKey {
     }
 }
 
-/// Combined device signing + DH keys with strict role separation.
 #[derive(Debug)]
 pub struct DeviceKeyPair {
     pub sign: DeviceSignKey,

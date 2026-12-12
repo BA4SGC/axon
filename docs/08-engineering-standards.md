@@ -12,27 +12,30 @@ Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独
 - 项目根目录：`/home/wanghao/work/axon`
 - 操作系统：`Ubuntu 26.04.1 LTS (x86_64)`
 - Git：`2.53.0`（托管平台：GitHub）
-- Rust：本机已安装 `stable`（`rustc 1.100.1` / `cargo 1.100.1`）与多个 `nightly` 工具链（全局默认当前为 nightly）
+- Rust：本机已安装 `stable`（`rustc 1.100.1` / `cargo 1.100.1`），根目录 `rust-toolchain.toml` 已锁定 `channel = "stable"`
 - 本机 OpenCode：`v2.5.1`
-- `tmux`：当前尚未安装（Phase 0 按需安装）
+- `tmux`：已安装（`tmux 3.6`）
+- 本机与公网云测试物理机连接细节：记录在本机私有文件 `.local/physical-env.md`（权限 `0600`，已在 `.gitignore` 中排除，严禁提交至 Git）
 
 **工具链硬约定**：
 
-1. 正式代码统一面向 **Rust stable** 编译。进入 Phase 1 初始化 Cargo Workspace 时，在根目录创建 `rust-toolchain.toml` 锁定 `channel = "stable"`，避免受开发机全局 nightly 影响。
+1. 正式代码统一面向 **Rust stable** 编译，根目录 `rust-toolchain.toml` 锁定 `channel = "stable"`，避免受开发机全局 nightly 影响。
 2. 仅 `fuzz/`（`cargo-fuzz`）允许单独使用 nightly 工具链，不得将任何 nightly 特性引入正式 crate。
 
 ## 2. Rust 编码与安全规范
 
-1. **零警告基线**：所有提交必须通过 `cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`。
-2. **`unsafe` 最小化**：除 `axon-sdk-ffi` 与必要的底层 PTY/系统适配外，所有 crate 在根部启用 `#![forbid(unsafe_code)]`。允许 `unsafe` 的每处代码块必须附带 `// SAFETY:` 注释说明安全不变量。
-3. **禁止网络路径崩溃**：正式库与 `axon-relay` 严禁对网络输入、文件 IO 或锁结果使用 `.unwrap()` / `.expect()`。库层使用 `thiserror` 定义结构化错误枚举；仅顶层二进制（`axon`、`axond`、`axon-relay`）可用 `anyhow` 补充上下文。
-4. **日志卫生**：统一使用 `tracing` 记录结构化日志。**严禁在任何日志级别输出私钥、会话密钥、邀请码明文、消息明文或终端击键内容**。
-5. **依赖克制**：新增第三方 crate 前须核对维护状态、许可证与传递依赖体积；密码学与网络底座只用业界主流且经过审计的成熟库（`tokio`、`rustls`、`snow`、`ed25519-dalek`、`x25519-dalek`、`blake3`、`rusqlite`、`zeroize`）。
+1. **零注释硬性规范**：仓库内所有源代码、测试代码、脚本与配置文件均**严禁编写任何注释**（Rust 禁止 `//`、`///`、`//!`、`/* ... */`；CLI 参数与子命令说明统一通过 `clap` 属性 `#[command(about = "...")]` / `#[arg(help = "...")]` 声明；仅允许脚本文件首行 `#!/usr/bin/env ...` 解释器指令）。全部模块说明、设计意图、协议契约、`unsafe` 安全不变量与运维说明统一沉淀在 `docs/` 文档中，由 `./scripts/check-no-comments.sh` 与 CI 机械校验。
+2. **零警告基线**：所有提交必须通过 `./scripts/check-no-comments.sh`、`cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`。
+3. **`unsafe` 最小化**：除 `axon-sdk-ffi` 与必要的底层系统适配外，所有 crate 在根部启用 `#![forbid(unsafe_code)]`。允许 `unsafe` 的模块必须在 `docs/` 对应文档中完整记录安全不变量。
+4. **禁止网络路径崩溃**：正式库与 `axon-relay` 严禁对网络输入、文件 IO 或锁结果使用 `.unwrap()` / `.expect()`。库层使用 `thiserror` 定义结构化错误枚举；仅顶层二进制（`axon`、`axond`、`axon-relay`）可用 `anyhow` 补充上下文。
+5. **日志卫生**：统一使用 `tracing` 记录结构化日志。**严禁在任何日志级别输出私钥、会话密钥、邀请码明文、消息明文或终端击键内容**。
+6. **依赖克制**：新增第三方 crate 前须核对维护状态、许可证与传递依赖体积；密码学与网络底座只用业界主流且经过审计的成熟库（`tokio`、`rustls`、`snow`、`ed25519-dalek`、`x25519-dalek`、`chacha20poly1305`、`blake3`、`rusqlite`、`zeroize`）。
 
-## 3. 分层依赖的自动化守卫
+## 3. 分层与代码规范的自动化守卫
 
-`docs/02-architecture.md` 第 3.2 节定义了 crate 级依赖白名单。Phase 1 建立 Workspace 时同步落地 `scripts/check-layering.sh` 并接入 GitHub Actions CI，通过解析 `cargo metadata` 强制验证：
+`docs/02-architecture.md` 第 3.2 节定义了 crate 级依赖白名单。仓库已落地 `scripts/check-layering.sh` 与 `scripts/check-no-comments.sh` 并接入 `.github/workflows/ci.yml`，每次提交与 CI 强制验证：
 
+- 全部源码、测试、脚本与配置无任何注释；
 - 任意内部 crate 的依赖边必须在白名单内；
 - `axon-wire` 的传递依赖中不包含 `tokio`、网络库或密码学库；
 - `axon-relay-core` 与 `axon-relay` 不依赖 `axon-core`、`axon-svc-*` 或 Noise 会话解密代码。
@@ -61,14 +64,15 @@ Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独
    - `refactor(core): ...`
    - `test(e2e): ...`
    - `chore(ci): ...`
-3. **敏感信息防护**：推送 GitHub 前严格核对 `git status` 与 `.gitignore`，严禁将真实云服务器 IP/密钥、邀请码、`.pem`/`.key`、`.db` 数据文件或本地配置文件提交进仓库。
-4. **CI 自动化**：Phase 1 建 Workspace 时同步添加 `.github/workflows/ci.yml`，在 Linux（以及后续 Windows）Runner 上自动执行格式化、Clippy、分层检查、单元测试与 E2E 测试。
+3. **敏感信息防护**：推送 GitHub 前严格核对 `git status` 与 `.gitignore`，严禁将 `.local/physical-env.md`、真实云服务器 IP/密码/密钥、邀请码、`.pem`/`.key`、`.db` 数据文件或 `runtime/` 本地配置提交进仓库。
+4. **CI 自动化**：`.github/workflows/ci.yml` 在 Linux Runner 上自动执行零注释检查、格式化、Clippy、分层检查、二进制构建与全量单元/E2E 测试。
 
 ## 6. 文档同步与跨会话治理
 
 1. **先文档，后契约代码**：改线协议、加密、权限模型或 C ABI 前，先更新 `docs/` 并按需新增 ADR。
-2. **ADR 保留历史**：被新决策替代的 ADR 不删除，将状态改为 `Superseded by ADR-XXXX`。
-3. **文档状态推进**：
-   - 核心设计文档已冻结为 `Frozen v1.0` 进入 Phase 1 编码；
+2. **提交前强制更新与审查文档**：每次提交前必须逐份核对受影响的 `docs/` 与 `README.md`，消除所有过时状态、错误数据、失效命令与不一致描述。
+3. **ADR 保留历史**：被新决策替代的 ADR 不删除，将状态改为 `Superseded by ADR-XXXX`。
+4. **文档状态推进**：
+   - 核心设计文档已冻结为 `Frozen v1.0`；
    - 后续修改契约必须先更新对应文档与 ADR；
    - 每进入或完成一个阶段，同步更新 `docs/09-roadmap.md`。

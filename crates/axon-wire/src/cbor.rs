@@ -2,7 +2,6 @@ pub use minicbor::{Decode, Decoder, Encode};
 
 use crate::WireError;
 
-/// Extract integer key `0` (`req_seq: u64`) from a CBOR response map.
 pub fn extract_req_seq(cbor_bytes: &[u8]) -> Option<u64> {
     let mut dec = Decoder::new(cbor_bytes);
     let len = dec.map().ok()??;
@@ -16,12 +15,10 @@ pub fn extract_req_seq(cbor_bytes: &[u8]) -> Option<u64> {
     None
 }
 
-/// Encode any `minicbor::Encode` value to canonical CBOR bytes.
 pub fn encode_cbor<T: Encode<()>>(val: &T) -> Result<Vec<u8>, WireError> {
     minicbor::to_vec(val).map_err(|e| WireError::CborEncode(e.to_string()))
 }
 
-/// Decode a `minicbor::Decode` value and reject any trailing bytes.
 pub fn decode_cbor<T>(bytes: &[u8]) -> Result<T, WireError>
 where
     for<'b> T: Decode<'b, ()>,
@@ -37,7 +34,6 @@ where
     Ok(value)
 }
 
-/// Helper module for encoding/decoding fixed-size `[u8; N]` arrays as CBOR byte strings.
 pub mod fixed_bytes {
     use minicbor::{Decoder, Encoder};
 
@@ -61,7 +57,6 @@ pub mod fixed_bytes {
     }
 }
 
-/// Helper module for `Vec<[u8; 16]>` encoded as CBOR array of 16-byte strings.
 pub mod vec_bytes16 {
     use minicbor::{Decoder, Encoder};
 

@@ -4,7 +4,6 @@ use axon_wire::Priority;
 
 use crate::RelayCoreError;
 
-/// Per-priority bounded capacities for outbound queues.
 #[derive(Debug, Clone, Copy)]
 pub struct PriorityQueueCaps {
     pub caps: [usize; Priority::COUNT],
@@ -13,13 +12,11 @@ pub struct PriorityQueueCaps {
 impl Default for PriorityQueueCaps {
     fn default() -> Self {
         Self {
-            // P0: Control, P1: Terminal, P2: IM/Agent, P3: Bulk
             caps: [256, 512, 512, 128],
         }
     }
 }
 
-/// Four-level strict priority queue (`P0 > P1 > P2 > P3`) with bounded memory per tier.
 #[derive(Debug)]
 pub struct PriorityQueue<T> {
     queues: [VecDeque<T>; Priority::COUNT],
@@ -51,7 +48,6 @@ impl<T> PriorityQueue<T> {
         Ok(())
     }
 
-    /// Pop highest-priority item strictly (`P0` before `P1` before `P2` before `P3`).
     pub fn pop(&mut self) -> Option<(Priority, T)> {
         for (idx, q) in self.queues.iter_mut().enumerate() {
             if let Some(item) = q.pop_front() {
@@ -111,7 +107,7 @@ mod tests {
             q.try_push(Priority::P3, 3),
             Err(RelayCoreError::QueueFull(Priority::P3))
         ));
-        // P1 is unaffected by P3 saturation
+
         assert!(q.try_push(Priority::P1, 99).is_ok());
         assert_eq!(q.pop(), Some((Priority::P1, 99)));
     }

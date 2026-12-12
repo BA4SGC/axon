@@ -22,7 +22,6 @@ use crate::backend::{
 use crate::ring_buffer::{OutputRingBuffer, DEFAULT_RING_BUFFER_CAP};
 use crate::RemoteError;
 
-/// Maximum raw PTY bytes per `TERM_DATA` frame (4 KiB keeps 3Mbps latency ~11ms/frame and stays well under 16 KiB relay cap).
 const MAX_TERM_DATA_CHUNK: usize = 4096;
 
 #[derive(Debug, Clone)]
@@ -77,7 +76,6 @@ impl ManagedSession {
     }
 }
 
-/// Host-side remote terminal service running inside `axond`.
 #[derive(Clone)]
 pub struct RemoteHostService {
     node: AxonNode,
@@ -87,7 +85,6 @@ pub struct RemoteHostService {
 }
 
 impl RemoteHostService {
-    /// Start handling `ServiceId::RemoteTerminal` on `node`.
     pub fn start(node: AxonNode, config: RemoteHostConfig) -> Self {
         let backend = create_backend(config.backend_preference);
         info!(backend = ?backend.kind(), "starting RemoteHostService");
@@ -100,6 +97,8 @@ impl RemoteHostService {
             config,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         };
+
+        svc.adopt_surviving_sessions();
 
         let svc_in = svc.clone();
         tokio::spawn(async move {
@@ -118,7 +117,6 @@ impl RemoteHostService {
         self.backend.kind()
     }
 
-    /// Put a session into `AgentActive` mode (used by Agent integration & takeover tests).
     pub fn set_session_agent_active(&self, session_id: SessionId) -> bool {
         let notify_list = {
             let Ok(mut map) = self.sessions.lock() else {
@@ -154,14 +152,51 @@ impl RemoteHostService {
         true
     }
 
-    /// Cleanly kill all active native PTY sessions on daemon shutdown (leaves `tmux` sessions alive!).
     pub fn shutdown_sessions(&self) {
         if let Ok(mut map) = self.sessions.lock() {
             for (_, sess) in map.drain() {
                 if sess.backend_kind == TermBackendKind::NativePty {
                     sess.terminal.inner.kill();
+                } else {
+                    sess.terminal.inner.detach_bridge();
                 }
             }
+        }
+    }
+
+    fn adopt_surviving_sessions(&self) {
+        let discovered = self.backend.discover_existing();
+        for item in discovered {
+            let Ok((mut spawned, snapshot)) = self.backend.reattach_existing(&item) else {
+                continue;
+            };
+            let (dummy_tx, dummy_rx) = mpsc::channel(1);
+            drop(dummy_tx);
+            let output_rx = std::mem::replace(&mut spawned.output_rx, dummy_rx);
+            let backend_kind = spawned.backend_kind;
+            let mut ring = OutputRingBuffer::new(self.config.ring_buffer_cap);
+            if !snapshot.is_empty() {
+                ring.push(&snapshot);
+            }
+            let managed = ManagedSession {
+                session_id: item.session_id,
+                name: item.tmux_name.clone(),
+                backend_kind,
+                cols: item.cols,
+                rows: item.rows,
+                created_at: unix_now(),
+                lock: SessionLockState::new(),
+                ring,
+                terminal: Arc::new(SpawnedTerminalHandle { inner: spawned }),
+            };
+            if let Ok(mut map) = self.sessions.lock() {
+                map.insert(item.session_id, managed);
+            }
+            let svc_pump = self.clone();
+            let sid = item.session_id;
+            tokio::spawn(async move {
+                svc_pump.pump_pty_output(sid, output_rx).await;
+            });
         }
     }
 
@@ -214,7 +249,7 @@ impl RemoteHostService {
 
     async fn handle_packet(&self, inc: VerifiedIncoming) -> Result<(), RemoteError> {
         let pkt = &inc.packet;
-        // Ignore response frames on host side
+
         if pkt.flags.contains(InnerFlags::IS_RESPONSE) {
             return Ok(());
         }
@@ -242,7 +277,6 @@ impl RemoteHostService {
     }
 
     fn handle_list(&self, inc: &VerifiedIncoming) -> Result<(), RemoteError> {
-        // Require at least HostTerminalView or HostPresence
         let allowed = self
             .node
             .authorize(
@@ -343,7 +377,6 @@ impl RemoteHostService {
             }
         };
 
-        // Extract output receiver before wrapping handle
         let (dummy_tx, dummy_rx) = mpsc::channel(1);
         drop(dummy_tx);
         let output_rx = std::mem::replace(&mut spawned.output_rx, dummy_rx);
@@ -369,7 +402,6 @@ impl RemoteHostService {
             map.insert(session_id, managed);
         }
 
-        // Spawn PTY output streaming & ring-buffer pump task
         let svc_pump = self.clone();
         tokio::spawn(async move {
             svc_pump.pump_pty_output(session_id, output_rx).await;
@@ -477,7 +509,6 @@ impl RemoteHostService {
             Priority::P0,
         )?;
 
-        // Stream buffered replay in <= 4 KiB chunks at P1
         if !replay_data.is_empty() {
             let mut offset = replay_start;
             for chunk in replay_data.chunks(MAX_TERM_DATA_CHUNK) {
@@ -543,7 +574,6 @@ impl RemoteHostService {
     fn handle_input(&self, inc: &VerifiedIncoming) -> Result<(), RemoteError> {
         let td = TermData::decode(&inc.packet.body)?;
 
-        // Authoritative ACL check on host
         if self
             .node
             .authorize(
@@ -564,7 +594,6 @@ impl RemoteHostService {
             return Ok(());
         }
 
-        // Host-side write-lock check (blocks ReadOnly devices and prevents AI/human collision)
         let term_handle = {
             let map = self.sessions.lock().map_err(|_| RemoteError::Closed)?;
             let Some(sess) = map.get(&td.session_id) else {
@@ -691,7 +720,7 @@ impl RemoteHostService {
                     &resp,
                     Priority::P0,
                 )?;
-                // Notify other attached observers
+
                 let others: Vec<_> = peers
                     .into_iter()
                     .filter(|(d, _)| *d != inc.sender_device_id)
@@ -778,7 +807,6 @@ impl RemoteHostService {
 
     async fn pump_pty_output(self, session_id: SessionId, mut output_rx: mpsc::Receiver<Vec<u8>>) {
         while let Some(raw_chunk) = output_rx.recv().await {
-            // Chunk into <= MAX_TERM_DATA_CHUNK slices so relay 16 KiB limit is never violated
             for sub in raw_chunk.chunks(MAX_TERM_DATA_CHUNK) {
                 let (start_offset, recipients) = {
                     let Ok(mut map) = self.sessions.lock() else {

@@ -25,6 +25,9 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Enforce zero comments in code and scripts
+        run: ./scripts/check-no-comments.sh
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

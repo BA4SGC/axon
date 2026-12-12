@@ -95,8 +95,8 @@ User Root Key (Ed25519)      UserID = Base32(BLAKE3("axon-user-v1" || UserPubKey
 
 | 场景 | 方案 | 状态 |
 |---|---|---|
-| 节点 ↔ 中继外层传输 | TLS 1.3（`rustls`），按 3.1 节选择 WebPKI+中继身份签验 或 双 SPKI Pinning | 初选，Phase 1 验证 |
-| **在线交互**（终端、Agent 流、在线消息、文件） | Noise Protocol（首次 `Noise_XX`，后续 `Noise_IK`，套件 `25519_ChaChaPoly_BLAKE2s`）+ **显式 64-bit Nonce 与滑动防重放窗口** | 初选，Phase 1 验证 |
+| 节点 ↔ 中继外层传输 | TLS 1.3（`rustls`），按 3.1 节选择 WebPKI+中继身份签验 或 双 SPKI Pinning | 已采纳（Phase 1 本机与云端实机验证通过） |
+| **在线交互**（终端、Agent 流、在线消息、文件） | Noise Protocol（首次 `Noise_XX`，后续 `Noise_IK`，套件 `25519_ChaChaPoly_BLAKE2s`）+ **显式 64-bit Nonce 与滑动防重放窗口** | 已采纳（Phase 1 本机与云端实机验证通过） |
 | **离线消息**（对端不在线） | 待评审：签名预密钥单向 Noise 封装 vs 经审计的 X3DH/Double Ratchet vs 显式风险记录 | **待评审**，见 [ADR-0005](adr/0005-e2ee-scheme.md) |
 | **群聊（≤ 64 人）** | v1 采用发送端成对加密、逐设备投递，不引入任何群组共享密钥 | 初选 |
 | 群聊后续优化 | Sender Keys 或 MLS（RFC 9420） | 未采纳，启用前须单独 ADR |

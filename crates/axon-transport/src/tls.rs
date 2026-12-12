@@ -12,15 +12,13 @@ use x509_parser::prelude::FromDer;
 
 use crate::TransportError;
 
-/// Outer TLS 1.3 verification mode (`docs/03-identity-security-and-acl.md` §3.1).
 #[derive(Debug, Clone)]
 pub enum RelayTlsMode {
-    /// Mode A: Domain-backed ACME / WebPKI certificate (optionally augmented with a custom CA PEM).
     WebPki {
         server_name: String,
         custom_ca_pem: Option<Vec<u8>>,
     },
-    /// Mode B: IP-only / self-signed server verified via dual SPKI SHA-256 pinning (`[current, next]`).
+
     SpkiPins {
         server_name: String,
         spki_sha256_pins: Vec<[u8; 32]>,
@@ -38,7 +36,6 @@ impl RelayTlsMode {
     }
 }
 
-/// Extract SHA-256 of the X.509 SubjectPublicKeyInfo (SPKI) DER bytes from a certificate.
 pub fn extract_spki_sha256(cert_der: &[u8]) -> Result<[u8; 32], TransportError> {
     let (_, cert) = x509_parser::certificate::X509Certificate::from_der(cert_der)
         .map_err(|e| TransportError::Tls(format!("X.509 parse failed: {e}")))?;
@@ -114,7 +111,6 @@ fn tls_crypto_provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// Build a strict TLS 1.3-only `rustls::ClientConfig`.
 pub fn build_client_tls_config(mode: &RelayTlsMode) -> Result<Arc<ClientConfig>, TransportError> {
     let provider = tls_crypto_provider();
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
@@ -160,7 +156,6 @@ pub fn build_client_tls_config(mode: &RelayTlsMode) -> Result<Arc<ClientConfig>,
     Ok(Arc::new(config))
 }
 
-/// Build a strict TLS 1.3-only `rustls::ServerConfig` from DER cert chain and PKCS#8 key.
 pub fn build_server_tls_config(
     cert_chain: Vec<CertificateDer<'static>>,
     private_key: PrivateKeyDer<'static>,
@@ -175,7 +170,6 @@ pub fn build_server_tls_config(
     Ok(Arc::new(cfg))
 }
 
-/// Generated self-signed certificate bundle for Mode B / LAN / local E2E testing.
 pub struct GeneratedTlsCert {
     pub cert_der: CertificateDer<'static>,
     pub key_der: PrivateKeyDer<'static>,
