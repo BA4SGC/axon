@@ -12,7 +12,50 @@
 
 ## 仓库状态
 
-当前处于 **设计文档基线阶段（Phase -1 / Design Review）**。正式编码前，所有架构、协议、安全与接口契约均以 `docs/` 为单一事实来源。
+当前处于 **Phase 1 与 Phase 2 均已完成本机及公网云服务器全量验收（`dev` 分支）**：
+
+- **Phase 1**：7 层 Cargo Workspace、分层依赖与零注释 CI 守卫、`axon-wire`（Golden Test Vectors）、`axon-crypto`（显式 Nonce Noise + RFC 6479 防重放）、`axon-relay-core` / `axon-relay`（TLS 1.3 + `--data-dir` 持久化）、`axon-transport`、`axon-core`、`axon-svc-remote`（`tmux` 重启自动重挂 + 原生 PTY 回退）、`axond` 与 `axon` CLI。
+- **Phase 2**：`ADR-0005` 离线 `Noise_X` + 签名预密钥（`SPK`/`OTPK`）端到端封装定稿、云中继 SQLite 持久化离线密文信箱（`MAILBOX_PULL`/`MAILBOX_ACK`）、客户端 `ChaCha20-Poly1305` 列级加密 SQLite 与 `msg_id` 幂等去重、`axon-svc-im`（好友安全码、TOFU 防公钥篡改、单聊、成对加密群聊、回执）、`axon-svc-remote` 的 OpenCode v2.5.1（ACP JSON-RPC + CLI JSON）Agent 集成、超时默认拒绝（Fail-Closed）结构化工具审批与人工接管抢占联动。
+
+### 快速构建与验证
+
+```bash
+./scripts/check-no-comments.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+./scripts/check-layering.sh
+
+cargo build --workspace --bins
+cargo test --workspace
+```
+
+### 本机三端实跑示例
+
+```bash
+cargo run --bin axon -- init-user --out ./runtime/user.toml
+cargo run --bin axon -- provision-device --user-key ./runtime/user.toml --role host --cert-seq 1 --out ./runtime/host.toml
+cargo run --bin axon -- provision-device --user-key ./runtime/user.toml --role client --cert-seq 2 --out ./runtime/client.toml
+cargo run --bin axon -- export-contact --identity ./runtime/client.toml --name Alice --out ./runtime/alice.contact.toml
+
+cargo run --bin axon-relay -- --listen 127.0.0.1:7443 --data-dir ./runtime/relay-data --invite AXON-DEV-001
+
+cargo run --bin axond -- \
+  --identity ./runtime/host.toml --data-dir ./runtime/axond-data --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> --invite AXON-DEV-001
+
+cargo run --bin axon -- term new \
+  --identity ./runtime/client.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> --host <HOST_DEVICE_ID>
+
+cargo run --bin axon -- agent list \
+  --identity ./runtime/client.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> --host <HOST_DEVICE_ID>
+
+cargo run --bin axon -- im send \
+  --identity ./runtime/client.toml --db ./runtime/client.db --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> \
+  --contact ./runtime/peer.contact.toml --text "hello offline"
+```
 
 ## 文档导航
 

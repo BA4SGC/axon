@@ -1,6 +1,6 @@
 # 09 分阶段演进路线图与验收标准
 
-- **状态**：Living v0.2
+- **状态**：Living v1.0
 - **最后更新**：2026-12-12
 
 Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原则拆分为 8 个阶段。**上一阶段未通过验收标准，不铺开下一阶段的主体编码。**
@@ -9,11 +9,11 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 
 | 阶段 | 名称 | 目标摘要 | 当前状态 |
 |---|---|---|---|
-| **Phase -1** | 架构设计与契约冻结 | 完成全套设计文档、ADR、工程规范，关联 GitHub，拍板剩余待确认项 | **进行中** |
-| **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 未开始 |
-| **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | 未开始 |
-| **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | 未开始 |
-| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 未开始 |
+| **Phase -1** | 架构设计与契约冻结 | 完成全套设计文档、ADR、工程规范，关联 GitHub，拍板剩余待确认项 | **已完成** |
+| **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 按需并行 |
+| **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 下一阶段 |
 | **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 未开始 |
 | **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、终端、审批卡片） | 未开始 |
 | **Phase 6** | 桌面 GUI、文件传输与安全加固 | 桌面图形端、带流控断点续传文件、全面模糊测试、系统密钥库与安全审计 | 未开始 |
@@ -22,7 +22,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 
 ## 各阶段详细交付物与验收标准
 
-### Phase -1：架构设计与契约冻结（当前阶段）
+### Phase -1：架构设计与契约冻结（已完成）
 - **交付物**：`README.md`、`AGENTS.md`、`docs/01`~`09`、`docs/adr/0001`~`0006`。
 - **验收标准**：
   - 项目正式定名 `Axon` 并关联 GitHub 推送基线文档；
@@ -30,13 +30,13 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   - 核心设计文档升级为 `Frozen v1.0`。
 
 ### Phase 0：SSH 逃生通道就绪
-- **交付物**：家中 Linux 主机到云服务器的反向 SSH 隧道配置（`autossh` + `systemd --user`）及 `tmux` 安装配置。
+- **交付物**：家中 Linux 主机到云服务器的反向 SSH 隧道配置（`autossh` + `systemd --user`）及 `tmux` 安装配置（本机已安装 `tmux 3.6`）。
 - **验收标准**：
   - 在外网（手机 4G/5G 热点）经云服务器一键 SSH 回家并进入 `tmux` 会话；
   - 断网重连后会话存活；
   - 与后续 Axon 组件零耦合，永久保留。
 
-### Phase 1：协议、中继、守护进程与命令行远程终端闭环
+### Phase 1：协议、中继、守护进程与命令行远程终端闭环（已完成验收）
 - **交付物**：
   - Cargo Workspace、`rust-toolchain.toml`（锁定 stable）、`scripts/check-layering.sh`、`.github/workflows/ci.yml`；
   - `axon-wire`（外层帧 Magic `AX`、`ROUTE_UNICAST` 65B 路由头、`RemoteTerminal` 帧、Golden Test Vectors）；
@@ -56,7 +56,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
      - 中继日志与内存中搜不到终端明文；
      - 吊销某设备后，该设备活跃终端 1 分钟内被切断且无法重连。
 
-### Phase 2：离线消息、多用户 IM 与 OpenCode Agent 集成
+### Phase 2：离线消息、多用户 IM 与 OpenCode Agent 集成（已完成验收）
 - **前置门槛**：
   1. 完成并冻结 **[ADR-0005](adr/0005-e2ee-scheme.md)** 中的离线加密方案；
   2. 实机探测本机 `opencode v2.5.1` 的接口形态并写入 `docs/06-remote-and-agent.md` 附录。

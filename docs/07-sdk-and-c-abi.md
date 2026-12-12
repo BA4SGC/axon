@@ -1,6 +1,6 @@
 # 07 SDK 架构与稳定 C ABI 规范
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **所属模块**：`L5: axon-sdk-ffi`
 - **关联 ADR**：[ADR-0001](adr/0001-rust-core-with-c-abi-sdk.md)

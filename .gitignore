@@ -46,6 +46,8 @@ node_modules/
 /runtime/
 /data/
 /secrets/
+/.local/
+LOCAL_ENV.md
 
 # Fuzzing corpus & artifacts
 /fuzz/artifacts/

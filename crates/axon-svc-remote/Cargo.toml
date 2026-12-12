@@ -1,0 +1,17 @@
+[package]
+name = "axon-svc-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "L4 remote terminal & host session service for Axon (tmux + native PTY fallback, 1 MiB offset ring buffer, write-lock arbitration)"
+
+[dependencies]
+axon-core.workspace = true
+axon-wire.workspace = true
+portable-pty.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

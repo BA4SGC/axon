@@ -1,6 +1,6 @@
 # 03 多用户身份体系、端到端加密与权限隔离
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **关联 ADR**：[ADR-0003](adr/0003-multi-user-identity-and-acl-isolation.md), [ADR-0005](adr/0005-e2ee-scheme.md)
 
@@ -95,10 +95,10 @@ User Root Key (Ed25519)      UserID = Base32(BLAKE3("axon-user-v1" || UserPubKey
 
 | 场景 | 方案 | 状态 |
 |---|---|---|
-| 节点 ↔ 中继外层传输 | TLS 1.3（`rustls`），按 3.1 节选择 WebPKI+中继身份签验 或 双 SPKI Pinning | 初选，Phase 1 验证 |
-| **在线交互**（终端、Agent 流、在线消息、文件） | Noise Protocol（首次 `Noise_XX`，后续 `Noise_IK`，套件 `25519_ChaChaPoly_BLAKE2s`）+ **显式 64-bit Nonce 与滑动防重放窗口** | 初选，Phase 1 验证 |
-| **离线消息**（对端不在线） | 待评审：签名预密钥单向 Noise 封装 vs 经审计的 X3DH/Double Ratchet vs 显式风险记录 | **待评审**，见 [ADR-0005](adr/0005-e2ee-scheme.md) |
-| **群聊（≤ 64 人）** | v1 采用发送端成对加密、逐设备投递，不引入任何群组共享密钥 | 初选 |
+| 节点 ↔ 中继外层传输 | TLS 1.3（`rustls`），按 3.1 节选择 WebPKI+中继身份签验 或 双 SPKI Pinning | 已采纳（Phase 1 本机与云端实机验证通过） |
+| **在线交互**（终端、Agent 流、在线消息、文件） | Noise Protocol（首次 `Noise_XX`，后续 `Noise_IK`，套件 `25519_ChaChaPoly_BLAKE2s`）+ **显式 64-bit Nonce 与滑动防重放窗口** | 已采纳（Phase 1 本机与云端实机验证通过） |
+| **离线消息**（对端不在线） | `Noise_X_25519_ChaChaPoly_BLAKE2s` + 签名预密钥（`OTPK` 优先 / `SPK` 轮换 / 首包 `prekey_id=0` 回退）+ 67B Prologue 绑定 + `msg_id` 去重 | 已定稿，见 [ADR-0005](adr/0005-e2ee-scheme.md) |
+| **群聊（≤ 64 人）** | v1 采用发送端成对加密、逐设备投递，不引入任何群组共享密钥 | 已采纳 |
 | 群聊后续优化 | Sender Keys 或 MLS（RFC 9420） | 未采纳，启用前须单独 ADR |
 
 ### 3.4 在线会话：显式 Nonce 与抗多优先级乱序
@@ -112,9 +112,13 @@ User Root Key (Ed25519)      UserID = Base32(BLAKE3("axon-user-v1" || UserPubKey
    - 接收端为每个 `(peer_device_id, session_epoch)` 维护 **RFC 6479 滑动防重放位图窗口（默认 2048-bit）**：重复或落出窗口左边界的 `nonce` 一律丢弃，窗口内未见过的乱序 `nonce` 正常解密后标记已接收。
 3. **路径切换隔离**：局域网直连和云中继各自独立做一次 Noise 握手（拥有不同的 `session_epoch`），因此两条路径之间绝不会发生密钥或 Nonce 冲突。
 
-### 3.5 离线消息（待评审，阻塞 Phase 2 编码）
+### 3.5 离线消息（`Noise_X` 单向封装 + 签名预密钥）
 
-对端离线时无法进行交互式 Noise 握手。详细备选方案与安全权衡记录在 [ADR-0005](adr/0005-e2ee-scheme.md)（包含：签名一次性预密钥 + 单向 Noise 模式、引入成熟 X3DH/Double Ratchet 库、或 v1 静态封装并显式记录无前向保密边界）。**在 ADR-0005 评审定稿前，禁止编写离线加解密代码。**
+对端离线时无法进行交互式 Noise 握手，统一采用 [ADR-0005](adr/0005-e2ee-scheme.md) 定稿的单向 Noise 预密钥方案：
+
+1. **签名预密钥发布**：每台设备生成周期轮换的签名预密钥 `SPK` 与一次性预密钥池 `OTPK[]`，封装为 `PreKeyBundle` 并用 `DeviceSignKey`（Ed25519）签名后通过 `CoreControl::PREKEY_SYNC` 同步给已信任对端。
+2. **单向封装（`Noise_X_25519_ChaChaPoly_BLAKE2s`）**：发送方优先选取目标设备未消费的 `OTPK`（耗尽时回退至当前 `SPK`，首次未同步预密钥时回退 `prekey_id = 0` 即对端已验 `DeviceCert.device_dh_pub`），以 67 字节固定 Prologue 绑定 `(source_device_id, target_device_id, msg_id, prekey_id)` 后单包加密，载荷内嵌发送方 `UserPubKey`、`DeviceCert` 与原始 `InnerPacket`。
+3. **验证、去重与密钥销毁**：接收方通过 `Noise_X` 解密后强制核验 `device_cert.device_dh_pub == noise_remote_static_pub`、`device_cert.device_id == route.source_device_id` 及吊销状态；消费 `OTPK` 后立即销毁其私钥（实现单条消息前向保密）；在本地加密 SQLite 事务中按 `msg_id` 主键幂等落盘后再发送 `MAILBOX_ACK` 通知中继删除密文。
 
 ### 3.6 群聊：v1 成对加密
 
@@ -154,6 +158,6 @@ User Root Key (Ed25519)      UserID = Base32(BLAKE3("axon-user-v1" || UserPubKey
 
 ## 5. 本地存储与密钥保护
 
-- **Linux / Windows 桌面与主机**：本地 SQLite 数据库采用应用层加密或 SQLCipher。长期密钥优先存入系统密钥库（Linux Secret Service、Windows 凭据管理器）；无头 Linux 主机支持口令派生（Argon2id）解锁或 `0600` 权限密钥文件（配合 `systemd` 凭据机制）。
+- **Linux / Windows 桌面与主机**：本地 SQLite 数据库（`rusqlite` 内置 `bundled` 引擎，文件权限 `0600`）采用应用层列级 AEAD 加密（`ChaCha20-Poly1305`，密钥由设备种子经 `BLAKE3("axon-local-db-v1" || device_sign_seed)` 派生，每行使用随机 12 字节 Nonce 并以 `(table_name, row_key)` 作为 AAD）：所有聊天明文、好友备注、群元数据、预密钥私钥与审计详情均以密文落盘，仅保留索引所需的 `msg_id`、会话 ID 与时间戳；长期密钥在 Phase 6 进一步接入系统密钥库（Linux Secret Service、Windows 凭据管理器），无头 Linux 主机支持 `0600` 权限密钥文件。
 - **Android**：密钥加密密钥存放在 Android Keystore（TEE / StrongBox），由 Kotlin 层在启动时解封后提供给共享核心，私有目录不明文存私钥。
 - **内存清零**：所有私钥与会话密钥结构体统一使用 `zeroize`，释放时覆写清零。

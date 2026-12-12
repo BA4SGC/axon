@@ -1,6 +1,6 @@
 # 04 混合组网：内网 mDNS 发现、云中继与 3Mbps 流量治理
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **关联 ADR**：[ADR-0002](adr/0002-dumb-relay-and-hybrid-transport.md)
 
