@@ -1,6 +1,6 @@
 # 06 远程终端与 AI Agent 集成设计
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **所属模块**：`L4: axon-svc-remote` + `L6: axond`
 - **关联 ADR**：[ADR-0006](adr/0006-terminal-session-backend.md)

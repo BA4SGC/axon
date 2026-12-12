@@ -1,6 +1,6 @@
 # 01 愿景、范围与系统约束
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 
 ## 1. 背景与痛点
@@ -67,15 +67,15 @@
 | 编号 | 事项 | 确认结果 | 备注 |
 |---|---|---|---|
 | **O-1** | 正式项目名称与命名空间 | **`Axon`**（仓库 `/home/wanghao/work/axon`、crate `axon-*`、二进制 `axon`/`axond`/`axon-relay`、C 前缀 `axon_`/`AXON_`、mDNS `_axon._tcp.local.`、帧魔数 `0x4158 "AX"`） | 2026-12-12 负责人确认 |
+| **O-2** | 协议层的实现语言 | **Rust 实现，经 `axon-sdk-ffi` 导出稳定 C ABI（`axon.h`）**；不用 C 重写协议 | 2026-12-12 负责人确认，见 [ADR-0001](adr/0001-rust-core-with-c-abi-sdk.md) |
+| **O-3** | Linux 主机终端托管后端 | 默认优先 **`tmux`**，未安装时回退原生 PTY | 2026-12-12 负责人确认，见 [ADR-0006](adr/0006-terminal-session-backend.md) |
+| **O-4** | 云服务器 TLS 与配额策略 | 同时支持 **WebPKI + 中继身份签验**（有域名）与 **双 SPKI Pinning**（纯 IP）；配额按配置文件可调，先按文档默认值推进 Phase 1 与本机 E2E | 2026-12-12 负责人确认按文档执行 |
 | **O-5** | 代码托管与分支策略 | **GitHub**（`main` 正式稳定分支 + `dev` 主开发分支） | 2026-12-12 负责人确认；Phase 1 随代码建 GitHub Actions CI |
 
-### 待负责人确认（Open Decisions，进入 Phase 1 编码前拍板）
+### 后期确认项（不影响 Phase 1 ~ Phase 5 主体实现）
 
 | 编号 | 事项 | 推荐值 | 影响 |
 |---|---|---|---|
-| **O-2** | 协议层的实现语言 | **Rust 实现，以 C ABI 导出**；不用 C 重写协议 | 决定构建体系、安全边界与维护成本，见 [ADR-0001](adr/0001-rust-core-with-c-abi-sdk.md) |
-| **O-3** | Linux 主机终端托管后端 | 默认优先 **`tmux`**，未安装时回退原生 PTY | 决定 `axond` 重启后会话能否存活、SSH 备用通道能否接同一现场，见 [ADR-0006](adr/0006-terminal-session-backend.md) |
-| **O-4** | 云服务器规格、地区、域名与 TLS 方式 | 待补充 CPU/内存/磁盘；确认是否已有域名（有域名走标准 ACME TLS，无域名走 SPKI Pinning） | 决定离线信箱配额默认值与外层 TLS 配置 |
 | **O-6** | 桌面 GUI 技术路线（Phase 6） | 倾向 Tauri（系统 WebView + 轻量前端） | 决定后期桌面前端技术栈（不影响 Phase 1~5） |
 | **O-7** | 仓库公开属性与开源许可 | 私有仓库，或公开后选用 MIT / Apache-2.0 | 推上 GitHub 后若公开需确认许可证 |
 | **O-8** | Windows 主机受控端优先级 | 放在首期之后 | 未来走 ConPTY 后端实现 `TerminalBackend` |

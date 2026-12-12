@@ -1,6 +1,6 @@
 # 02 系统架构与分层解耦设计
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **关联 ADR**：[ADR-0001](adr/0001-rust-core-with-c-abi-sdk.md), [ADR-0002](adr/0002-dumb-relay-and-hybrid-transport.md), [ADR-0004](adr/0004-client-centric-layered-architecture.md)
 

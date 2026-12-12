@@ -1,6 +1,6 @@
 # 05 线协议规范（Wire Protocol Specification）
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **适用层**：`L0: axon-wire`
 
@@ -42,7 +42,7 @@
 |---|---|---|
 | `Magic` | 2B | 固定魔数 `0x41, 0x58`（ASCII `"AX"`），不匹配立即断开 |
 | `Version` | 1B | 当前为 `0x01`；不支持的主版本返回 `GOAWAY(UNSUPPORTED_VERSION)` 并断开 |
-| `Flags` | 1B | `bit 0 (0x01)`: `COMPRESSED_ZSTD`（默认关闭，仅限明确安全场景，见 2.5 节）<br>`bit 1 (0x02)`: `STORE_IF_OFFLINE`（允许中继离线暂存）<br>`bit 2 (0x04)`: `ACK_REQUIRED`（需要端到端确认）<br>`bit 3..7`: 保留，发送方必须置 0 |
+| `Flags` | 1B | `bit 0 (0x01)`: `COMPRESSED_ZSTD`（默认关闭，仅限明确安全场景，见 2.5 节）<br>`bit 1 (0x02)`: `STORE_IF_OFFLINE`（允许中继离线暂存）<br>`bit 2 (0x04)`: `ACK_REQUIRED`（需要端到端确认）<br>`bit 3..7 (0xF8)`: 保留，发送方必须置 0；v1 解码器遇到非 0 保留位拒绝解析 |
 | `FrameType` | 1B | 见 2.3 节 |
 | `Priority` | 1B | `0=P0(Control)`, `1=P1(Terminal)`, `2=P2(IM/Agent)`, `3=P3(Bulk)` |
 | `Reserved` | 2B | 置 `0x0000`，接收方当前忽略 |
@@ -64,6 +64,8 @@
 | `0x04` | `RELAY_AUTH_RESP` | Phase 1 | Relay → Client | 鉴权结果、生效的帧上限、配额信息、待拉取离线数 |
 | `0x05` | `PING` | Phase 1 | 双向 | 保活探测（8 字节令牌） |
 | `0x06` | `PONG` | Phase 1 | 双向 | 保活响应（原样回显 8 字节令牌） |
+| `0x07` | `RELAY_REVOKE` | Phase 1 | Client → Relay | 提交由用户主私钥签名的 `DeviceRevocation`，要求中继立即踢出并拉黑目标设备 |
+| `0x08` | `RELAY_REVOKE_RESP` | Phase 1 | Relay → Client | 吊销提交响应（成功 / 签名无效 / 序号过期 / 未授权） |
 | `0x10` | `ROUTE_UNICAST` | Phase 1 | 双向 | 单播密文路由信封（格式见 2.4 节） |
 | `0x12` | `RELAY_RECEIPT` | Phase 1 | Relay → Client | 回执：`FORWARDED` / `STORED_OFFLINE` / `BUSY` / `QUOTA_EXCEEDED` / `TARGET_UNKNOWN` |
 | `0x13` | `MAILBOX_PULL` | Phase 2 | Client → Relay | 按游标分页拉取离线密文信箱 |
@@ -112,6 +114,11 @@
 | Body (CBOR 整数键映射 或 紧凑原始字节流)                           |
 +-------------------------------------------------------------------+
 ```
+
+`InnerFlags` 标志位定义：
+- `bit 0 (0x01)`：`IS_RESPONSE`（`0` = 请求/通知，`1` = 响应）
+- `bit 1 (0x02)`：`IS_ERROR`（置位时 Body 为 CBOR `InnerError`，与 `IS_RESPONSE` 组合表示失败响应）
+- `bit 2..7 (0xFC)`：保留，v1 必须置 `0`
 
 ### 3.1 `ServiceID` 命名空间
 
@@ -173,3 +180,76 @@ Phase 1 起在 `crates/axon-wire/tests/vectors/` 维护标准跨语言测试向�
 - Noise 握手与显式 Nonce 乱序/重放边界测试向量
 
 协议演进时不得静默覆盖旧向量；不兼容改动必须递增协议主版本号。
+
+---
+
+## 附录 A：Phase 1 冻结二进制签名格式与 CBOR 整数键表
+
+本附录冻结 Phase 1 涉及的全部标识编码、签名域分离字节布局、Noise 握手头以及 CBOR 整数键 Schema。
+
+### A.1 标识显示编码
+
+- `UserID`（16B）与 `DeviceID`（16B）在文本配置、CLI 与 mDNS 中采用 **RFC 4648 小写无填充 Base32**（26 字符，解析时大小写不敏感）。
+
+### A.2 规范签名原文布局（大端序、固定域分离前缀）
+
+1. **`DeviceCert` 签名原文（固定 141B，由 `UserRootKey` Ed25519 签名）**：
+   `b"axon-device-cert-v1" (19B) || version (u8) || user_id (16B) || device_id (16B) || device_sign_pub (32B) || device_dh_pub (32B) || device_role (u8: 1=Client, 2=HostDaemon, 3=Both) || issued_at (u64 BE) || expires_at (u64 BE) || cert_seq (u64 BE)`
+2. **`DeviceRevocation` 签名原文（固定 69B，由 `UserRootKey` Ed25519 签名）**：
+   `b"axon-device-revoke-v1" (21B) || user_id (16B) || revoked_device_id (16B) || seq (u64 BE) || timestamp (u64 BE)`
+3. **`RelayChallenge` 中继签名原文（固定 79B，由中继长期 Ed25519 身份私钥签名）**：
+   `b"axon-relay-challenge-v1" (23B) || challenge_nonce (32B) || client_device_id (16B) || relay_timestamp (u64 BE)`
+4. **`RelayAuth` 客户端签名原文（固定 98B，由 `DeviceSignKey` Ed25519 签名）**：
+   `b"axon-relay-auth-v1" (18B) || challenge_nonce (32B) || relay_pub_key (32B) || client_device_id (16B)`
+
+### A.3 Noise 握手载荷与 Prologue 绑定
+
+- 套件固定为 `Noise_XX_25519_ChaChaPoly_BLAKE2s`（首次）与 `Noise_IK_25519_ChaChaPoly_BLAKE2s`（已知对端静态 DH 公钥）。
+- **Noise Prologue（49B）**：`b"axon-noise-v1" (13B) || session_epoch (u32 BE) || initiator_device_id (16B) || responder_device_id (16B)`。
+- **`ROUTE_UNICAST`（`enc_mode = 0x01 NOISE_HANDSHAKE`）载荷格式**：
+  `pattern (u8: 1=XX, 2=IK) || step (u8: 1..=3) || noise_handshake_message (...)`
+- **握手内嵌身份载荷（CBOR `HandshakeIdentity`）**：
+  - `Noise_XX` 第 2 步与第 3 步、`Noise_IK` 第 1 步与第 2 步的加密握手载荷为 CBOR Map：`{ 0: user_pub_key(b32), 1: device_cert(DeviceCert) }`；`Noise_XX` 第 1 步载荷为空。
+  - 验证方必须校验：`DeviceCert` 有效、未被吊销，且 `device_cert.device_dh_pub == noise_remote_static_pub`。
+  - `Noise_IK` 第 1 步严禁夹带任何业务操作。
+
+### A.4 外层控制帧 CBOR 整数键表
+
+- **`DeviceCert`（复用子结构）**：
+  `{ 0: version(u8), 1: user_id(b16), 2: device_id(b16), 3: device_sign_pub(b32), 4: device_dh_pub(b32), 5: device_role(u8), 6: issued_at(u64), 7: expires_at(u64), 8: cert_seq(u64), 9: sig(b64) }`
+- **`DeviceRevocation`（复用子结构，用于 `RELAY_REVOKE` 与 `CoreControl::DEVICE_REVOKE`）**：
+  `{ 0: user_id(b16), 1: revoked_device_id(b16), 2: seq(u64), 3: timestamp(u64), 4: sig(b64) }`
+- **`RELAY_HELLO (0x01)`**：`{ 0: protocol_version(u8), 1: device_id(b16), 2: max_frame_payload(u32), 3: capabilities(u32) }`
+- **`RELAY_CHALLENGE (0x02)`**：`{ 0: challenge_nonce(b32), 1: relay_pub_key(b32), 2: relay_timestamp(u64), 3: relay_sig(b64) }`
+- **`RELAY_AUTH (0x03)`**：`{ 0: user_pub_key(b32), 1: device_cert(DeviceCert), 2: client_sig(b64), 3?: invite_code(text) }`
+- **`RELAY_AUTH_RESP (0x04)`**：`{ 0: status(u16), 1: effective_max_frame_payload(u32), 2: p3_rate_limit_bps(u32), 3: pending_mailbox_count(u32), 4?: message(text) }`
+  - `status`：`0=OK, 1=INVALID_INVITE, 2=INVALID_CERT, 3=INVALID_SIG, 4=DEVICE_REVOKED, 5=DEVICE_LIMIT_EXCEEDED, 6=INTERNAL_ERROR`
+- **`RELAY_REVOKE_RESP (0x08)`**：`{ 0: status(u16), 1?: message(text) }`
+  - `status`：`0=OK, 1=INVALID_SIG, 2=STALE_SEQ, 3=UNAUTHORIZED`
+- **`RELAY_RECEIPT (0x12)`**：`{ 0: msg_id(b16), 1: status(u16), 2?: retry_after_ms(u32) }`
+  - `status`：`1=FORWARDED, 2=STORED_OFFLINE, 3=BUSY, 4=QUOTA_EXCEEDED, 5=TARGET_UNKNOWN, 6=TARGET_OFFLINE`
+- **`GOAWAY (0x7F)`**：`{ 0: reason_code(u16), 1?: message(text) }`
+  - `reason_code`：`1=NORMAL_SHUTDOWN, 2=UNSUPPORTED_VERSION, 3=PROTOCOL_ERROR, 4=FRAME_TOO_LARGE, 5=AUTH_FAILED, 6=DEVICE_REVOKED, 7=RATE_LIMITED, 8=SPOOFED_SOURCE, 9=REPLACED_BY_NEW_CONN`
+
+### A.5 内层包 Phase 1 通用错误与 `RemoteTerminal` 整数键表
+
+- **`InnerError`（当 `InnerFlags` 同时置 `IS_RESPONSE | IS_ERROR` 时）**：
+  `{ 0: req_seq(u64), 1: code(u16), 2: message(text) }`
+  - 错误码：`1=ERR_INVALID_REQUEST, 12=ERR_PERMISSION_DENIED, 40=ERR_SESSION_NOT_FOUND, 41=ERR_SESSION_EXISTS, 42=ERR_WRITE_LOCK_HELD, 43=ERR_READ_ONLY_MODE, 50=ERR_BACKEND_UNAVAILABLE, 99=ERR_INTERNAL`
+- **`CoreControl (0x01)`**：
+  - `0x0001 E2E_ACK`：`{ 0: acked_msg_ids([b16]) }`
+  - `0x0003 DEVICE_REVOKE`：`DeviceRevocation`
+  - `0x0004 PATH_PROBE`（req）/ `PATH_PROBE_ACK`（resp）：`{ 0: probe_id(u64), 1: timestamp_ms(u64) }`
+- **`RemoteTerminal (0x03)`**：
+  - 复用子结构 `TermSessionInfo`：`{ 0: session_id(b16), 1: name(text), 2: backend(u8: 1=Tmux, 2=NativePty), 3: cols(u16), 4: rows(u16), 5: mode(u8: 0=Idle, 1=HumanControl, 2=AgentActive), 6?: writer_device_id(b16), 7: attached_count(u32), 8: current_offset(u64), 9: created_at(u64) }`
+  - `0x0201 TERM_LIST_REQ`：`{}`；`TERM_LIST_RESP`：`{ 0: req_seq(u64), 1: sessions([TermSessionInfo]) }`
+  - `0x0202 TERM_CREATE_REQ`：`{ 0?: name(text), 1: cols(u16), 2: rows(u16), 3?: cwd(text), 4?: shell(text), 5: attach_mode(u8: 0=ReadOnly, 1=Control) }`
+  - `0x0202 TERM_CREATE_RESP`：`{ 0: req_seq(u64), 1: session(TermSessionInfo), 2: granted_mode(u8) }`
+  - `0x0203 TERM_ATTACH_REQ`：`{ 0: session_id(b16), 1: requested_mode(u8), 2?: last_offset(u64), 3?: cols(u16), 4?: rows(u16) }`
+  - `0x0203 TERM_ATTACH_RESP`：`{ 0: req_seq(u64), 1: session(TermSessionInfo), 2: granted_mode(u8), 3: replay_start_offset(u64), 4: skipped_bytes(u64) }`
+  - `0x0204 TERM_DETACH`（req）：`{ 0: session_id(b16) }`；（resp）：`{ 0: req_seq(u64), 1: session_id(b16) }`
+  - `0x0205 TERM_DATA`：原始二进制（非 CBOR）：`session_id(16B) || stream_offset(u64 BE) || raw_pty_bytes(...)`
+  - `0x0206 TERM_RESIZE`：`{ 0: session_id(b16), 1: cols(u16), 2: rows(u16) }`
+  - `0x0207 TERM_MODE_CHANGE`（req）：`{ 0: session_id(b16), 1: action(u8: 0=ReleaseToReadOnly, 1=RequestControl, 2=ForceTakeover) }`
+  - `0x0207 TERM_MODE_CHANGE`（resp/通知）：`{ 0: req_seq(u64), 1: session_id(b16), 2: mode(u8), 3?: writer_device_id(b16), 4: your_access(u8) }`
+  - `0x0208 TERM_CLOSE`（req）：`{ 0: session_id(b16) }`；（resp）：`{ 0: req_seq(u64), 1: session_id(b16), 2: closed(bool) }`

@@ -1,6 +1,6 @@
 # 03 多用户身份体系、端到端加密与权限隔离
 
-- **状态**：Draft v0.2
+- **状态**：Frozen v1.0
 - **最后更新**：2026-12-12
 - **关联 ADR**：[ADR-0003](adr/0003-multi-user-identity-and-acl-isolation.md), [ADR-0005](adr/0005-e2ee-scheme.md)
 
