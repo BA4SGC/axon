@@ -1,7 +1,7 @@
 # 08 工程规范、测试策略与文档治理
 
 - **状态**：Living v1.0
-- **最后更新**：2026-12-12
+- **最后更新**：2026-12-13
 
 Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独立的 AI 会话。本规范将质量底线固化在仓库、Git 工作流与自动化检查里，不依赖记忆或口头约定。
 
@@ -24,7 +24,7 @@ Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独
 
 ## 2. Rust 编码与安全规范
 
-1. **零注释硬性规范**：仓库内所有源代码、头文件、测试代码、脚本与配置文件（含 `.rs`、`.c`、`.h`、`.py`、`.sh`、`.toml`、`.yml`）均**严禁编写任何注释**（Rust 与 C/H 禁止 `//`、`///`、`//!`、`/* ... */`；CLI 参数与子命令说明统一通过 `clap` 属性 `#[command(about = "...")]` / `#[arg(help = "...")]` 声明；仅允许脚本文件首行 `#!/usr/bin/env ...` 解释器指令）。全部模块说明、设计意图、协议契约、`unsafe` 安全不变量与运维说明统一沉淀在 `docs/` 文档中，由 `./scripts/check-no-comments.sh` 与 CI 机械校验。
+1. **零注释硬性规范**：仓库内所有源代码、头文件、测试代码、脚本与配置文件（含 `.rs`、`.c`、`.h`、`.kt`、`.kts`、`.java`、`.xml`、`.py`、`.sh`、`.toml`、`.yml`、`.properties`、`.pro`）均**严禁编写任何注释**（Rust、Kotlin 与 C/H 禁止 `//`、`///`、`//!`、`/* ... */`；XML 禁止 `<!-- ... -->`；CLI 参数与子命令说明统一通过 `clap` 属性 `#[command(about = "...")]` / `#[arg(help = "...")]` 声明；仅允许脚本文件首行 `#!/usr/bin/env ...` 解释器指令）。全部模块说明、设计意图、协议契约、`unsafe` 安全不变量与运维说明统一沉淀在 `docs/` 文档中，由 `./scripts/check-no-comments.sh` 与 CI 机械校验。
 2. **零警告基线**：所有提交必须通过 `./scripts/check-no-comments.sh`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `./scripts/check-sdk-header.sh`。
 3. **`unsafe` 最小化**：除 `axon-sdk-ffi` 与必要的底层系统适配外，所有 crate 在根部启用 `#![forbid(unsafe_code)]`。允许 `unsafe` 的模块必须在 `docs/` 对应文档中完整记录安全不变量。
 4. **禁止网络路径崩溃**：正式库与 `axon-relay` 严禁对网络输入、文件 IO 或锁结果使用 `.unwrap()` / `.expect()`。库层使用 `thiserror` 定义结构化错误枚举；仅顶层二进制（`axon`、`axond`、`axon-relay`）可用 `anyhow` 补充上下文。
@@ -65,7 +65,7 @@ Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独
    - `test(e2e): ...`
    - `chore(ci): ...`
 3. **敏感信息防护**：推送 GitHub 前严格核对 `git status` 与 `.gitignore`，严禁将 `.local/physical-env.md`、真实云服务器 IP/密码/密钥、邀请码、`.pem`/`.key`、`.db` 数据文件或 `runtime/` 本地配置提交进仓库。
-4. **CI 自动化**：`.github/workflows/ci.yml` 在 Linux Runner 上自动执行零注释检查、格式化、Clippy、分层检查、`axon.h` 头文件一致性检查、全仓构建以及单元/E2E/C SDK（含 ASan/LSan）/Python `ctypes` 测试，并在 Windows Runner 上构建并验证 `axon.dll` / `axon.dll.lib` / `axon.lib` 产物。
+4. **CI 自动化**：`.github/workflows/ci.yml` 在 Linux Runner 上自动执行零注释检查、格式化、Clippy、分层检查、`axon.h` 头文件一致性检查、全仓构建以及单元/E2E/C SDK（含 ASan/LSan）/Python `ctypes` 测试；在 Windows Runner 上构建并验证 `axon.dll` / `axon.dll.lib` / `axon.lib` 产物；并运行 Android Kotlin JVM 单元测试（`apps/android` `testDebugUnitTest`）。本机纯命令行 Android 构建由 `./scripts/build-android-termux.sh` 与 `./scripts/build-android-apk.sh` 统一封装。
 
 ## 6. 文档同步与跨会话治理
 

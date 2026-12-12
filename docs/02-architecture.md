@@ -80,6 +80,7 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 | `axon-core` | `axon-wire`、`axon-crypto`、`axon-transport` |
 | `axon-svc-im`、`axon-svc-remote` | `axon-wire`、`axon-crypto`、`axon-core` |
 | `axon-sdk-ffi` | `axon-wire`、`axon-core`、`axon-svc-im`、`axon-svc-remote` |
+| `axon-android-jni` | `axon-sdk-ffi` |
 | `axond`、`axon-cli` | `axon-core`、`axon-svc-im`、`axon-svc-remote` |
 | `axon-relay` | `axon-wire`、`axon-relay-core` |
 
@@ -116,12 +117,13 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 │   ├── axon-core/                # L3: 引擎内核、ACL、Relay/LAN 双路径独立会话热切、加密 SQLite 与 msg_id 去重（已落地）
 │   ├── axon-svc-im/              # L4: 好友、安全码、单聊、成对群聊与回执（已落地）；文件传输（Phase 6）
 │   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁、OpenCode ACP/CLI 与 Fail-Closed 审批（已落地）
-│   └── axon-sdk-ffi/             # L5: 稳定 C ABI (libaxon.so/.a / axon.dll/.lib) + cbindgen 生成 axon.h（已落地）
+│   ├── axon-sdk-ffi/             # L5: 稳定 C ABI (libaxon.so/.a / axon.dll/.lib) + cbindgen 生成 axon.h（已落地）
+│   └── axon-android-jni/         # L5: Android JNI 薄适配层 (libaxon_android.so)，仅依赖 axon-sdk-ffi（Phase 5）
 ├── apps/
 │   ├── axon-relay/               # L6: 云中继二进制 (axon-relay，含 SQLite 持久化并已部署云端验证)
 │   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent + LAN/mDNS 已落地)
 │   ├── axon-cli/                 # L6: CLI & 跨平台 ratatui 四视图 TUI 客户端二进制 (axon，已落地)
-│   ├── android/                  # L6: Kotlin + JNI 客户端（Phase 5）
+│   ├── android/                  # L6: 原生 Kotlin + Jetpack Compose + 前台服务 + Keystore 客户端（Phase 5）
 │   └── desktop/                  # L6: 桌面 GUI 客户端（Phase 6）
 ├── sdk/
 │   ├── include/                  # 自动生成的零注释 C/C++ 头文件 (axon.h，已落地)

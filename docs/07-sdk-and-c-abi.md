@@ -282,6 +282,15 @@ axon_status_t axon_client_drain_mailbox(
     uint32_t *out_pulled_count,
     axon_error_t *out_err
 );
+axon_status_t axon_client_notify_network_changed(
+    axon_client_t *client,
+    axon_error_t *out_err
+);
+axon_status_t axon_client_set_heartbeat_interval(
+    axon_client_t *client,
+    uint32_t interval_secs,
+    axon_error_t *out_err
+);
 
 axon_status_t axon_client_poll_event(
     axon_client_t *client,
@@ -427,8 +436,20 @@ axon_status_t axon_agent_cancel_task(
 |---|---|---|
 | **Linux (`x86_64` / `aarch64`)** | `libaxon.so`、`libaxon.a`、`sdk/include/axon.h` | C/C++ 直接链接；Python 用 `ctypes`/`cffi`；Go 用 `cgo` |
 | **Windows (`x86_64`)** | `axon.dll`、`axon.dll.lib`、`axon.lib`、`sdk/include/axon.h` | C/C++、C# P/Invoke、Python |
-| **Android (`arm64-v8a` / `armeabi-v7a`)** | `libaxon_android.so`（通过 `cargo-ndk` 构建） | Kotlin 薄 UI/前台服务壳，经 JNI 调共享核心；Android Keystore 解封与网络切换回调由 Kotlin 注入 |
+| **Android (`arm64-v8a` / `armeabi-v7a` / `x86_64`)** | `libaxon_android.so`（`crates/axon-android-jni`，通过 `cargo-ndk` 构建） | Kotlin + Jetpack Compose 薄 UI / Foreground Service 壳，经 JNI 调共享 `axon-sdk-ffi`；Android Keystore 解封、网络切换（`notifyNetworkChanged`）与息屏省电心跳（`setHeartbeatInterval`）由 Kotlin 注入 |
 | **Rust 内部应用** | 直接链接 `axon-core` / `axon-svc-*` | 零 FFI 拷贝开销；但 CI 持续以 `sdk/examples/c_smoke.c` 与 `sdk/examples/python_smoke.py` 回归验证 C ABI |
+
+### 4.1 Android JNI 适配层规范（`L5: axon-android-jni`）
+
+`crates/axon-android-jni` 严格定位于 L5，内部仅允许依赖 `axon-sdk-ffi`，不引入任何业务逻辑或跨层依赖，对外产出 `libaxon_android.so` 供 `apps/android` 中的 `io.axon.app.nativebridge.AxonNative` 调用：
+
+1. **句柄管理与安全不变量**：
+   - `createClient` 返回 `jlong` 封装的 `*mut axon_client_t` 指针；所有后续 JNI 调用先在 Rust 侧校验 `handle != 0` 且在 `destroyClient` 之后不得复用；`destroyClient` 原子调用 `axon_client_destroy` 释放底层句柄。
+   - 所有 `#[no_mangle] pub extern "system" fn Java_io_axon_app_nativebridge_AxonNative_*` 入口均由 `catch_unwind` 兜底，非零 `axon_status_t` 或 panic 均转换为 Java `java/lang/IllegalStateException`（附带 `axon_error_t.message` 与错误码），绝不向 ART/JVM 逃逸 Rust unwind。
+2. **事件消费模型**：
+   - Android 前台服务通过专用 Kotlin 后台协程循环调用 `pollEventJson(handle, timeoutMs)`（底层调用 `axon_client_poll_event` 并封装为 `{"event_type": N, "payload": ...}` JSON 字符串返回，超时返回 `null`），彻底避免跨线程持有 `JNIEnv` 或泄漏 `GlobalRef`。
+3. **Logcat 日志桥接**：
+   - `initAndroidLogging()` 通过 `axon_set_log_callback` 注册无锁日志回调：在 `target_os = "android"` 下直接调用 NDK `liblog` 的 `__android_log_write` 输出到 `logcat`（Tag：`AxonNative`），同时保留内存环形缓冲区供设置页查看脱敏诊断日志。
 
 ## 5. SDK 验收要求
 

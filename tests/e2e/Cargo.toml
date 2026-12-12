@@ -15,6 +15,7 @@ axon-core.workspace = true
 axon-crypto.workspace = true
 axon-relay = { path = "../../apps/axon-relay" }
 axon-relay-core.workspace = true
+axon-sdk-ffi.workspace = true
 axon-svc-im.workspace = true
 axon-svc-remote.workspace = true
 axon-transport.workspace = true

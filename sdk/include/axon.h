@@ -192,6 +192,12 @@ axon_status_t axon_client_drain_mailbox(axon_client_t *client,
                                         uint32_t *out_pulled_count,
                                         axon_error_t *out_err);
 
+axon_status_t axon_client_notify_network_changed(axon_client_t *client, axon_error_t *out_err);
+
+axon_status_t axon_client_set_heartbeat_interval(axon_client_t *client,
+                                                 uint32_t interval_secs,
+                                                 axon_error_t *out_err);
+
 axon_status_t axon_client_poll_event(axon_client_t *client,
                                      uint32_t timeout_ms,
                                      axon_event_t *out_event,

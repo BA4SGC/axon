@@ -330,6 +330,29 @@ pub unsafe extern "C" fn axon_client_drain_mailbox(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn axon_client_notify_network_changed(
+    client: *mut axon_client_t,
+    out_err: *mut axon_error_t,
+) -> axon_status_t {
+    guard_status(out_err, || {
+        let c = client_ref(client)?;
+        c.notify_network_changed()
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn axon_client_set_heartbeat_interval(
+    client: *mut axon_client_t,
+    interval_secs: u32,
+    out_err: *mut axon_error_t,
+) -> axon_status_t {
+    guard_status(out_err, || {
+        let c = client_ref(client)?;
+        c.set_heartbeat_interval(interval_secs)
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn axon_client_poll_event(
     client: *mut axon_client_t,
     timeout_ms: u32,

@@ -488,6 +488,41 @@ fn golden_phase2_offline_mailbox_im_and_agent_vectors() {
         decode_cbor::<AgentPromptAsk>(&encode_cbor(&ask).unwrap()).unwrap(),
         ask
     );
+
+    let agent_info = AgentInfo {
+        agent_id: "opencode-acp".to_string(),
+        name: "OpenCode (ACP)".to_string(),
+        backend_kind: AgentBackendKind::OpenCodeAcp.as_u8(),
+        version: "opencode v2.5.1".to_string(),
+        available: true,
+        active_tasks: 0,
+        models: Some(vec![
+            "zhipuai-coding-plan/glm-5.3-flash".to_string(),
+            "zhipuai-coding-plan/glm-5.4".to_string(),
+        ]),
+        default_model: Some("zhipuai-coding-plan/glm-5.3-flash".to_string()),
+        workspaces: Some(vec!["/home/user/work/axon".to_string()]),
+    };
+    assert_eq!(
+        decode_cbor::<AgentInfo>(&encode_cbor(&agent_info).unwrap()).unwrap(),
+        agent_info
+    );
+
+    let legacy_agent_info = AgentInfo {
+        agent_id: "opencode-cli".to_string(),
+        name: "OpenCode (CLI JSON)".to_string(),
+        backend_kind: AgentBackendKind::OpenCodeCli.as_u8(),
+        version: "opencode v2.5.1".to_string(),
+        available: true,
+        active_tasks: 1,
+        models: None,
+        default_model: None,
+        workspaces: None,
+    };
+    assert_eq!(
+        decode_cbor::<AgentInfo>(&encode_cbor(&legacy_agent_info).unwrap()).unwrap(),
+        legacy_agent_info
+    );
 }
 
 #[test]

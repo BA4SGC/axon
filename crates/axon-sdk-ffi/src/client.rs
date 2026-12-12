@@ -11,7 +11,7 @@ use axon_core::{
 use axon_svc_im::ImService;
 use axon_svc_remote::{
     AgentTaskSubmitReq, AskId, AttachMode, AttachedTerminal, ModeChangeAction, RemoteAgentClient,
-    RemoteTerminalClient, TermCreateReq,
+    RemoteTerminalClient, TermCreateReq, TermMode, TerminalEvent,
 };
 use data_encoding::HEXLOWER;
 use serde::Deserialize;
@@ -337,6 +337,7 @@ impl axon_client_t {
                 "user_id": r.node.user_id().to_string(),
                 "device_id": r.node.device_id().to_string(),
                 "relay_only": r.node.is_relay_only(),
+                "heartbeat_interval_secs": r.node.heartbeat_interval().as_secs(),
                 "lan_listen_addr": r.node.lan_local_addr().map(|a| a.to_string()),
                 "paths": paths,
                 "discovered_lan_peers": discovered,
@@ -348,6 +349,7 @@ impl axon_client_t {
                 "user_id": self.config.identity.user_id().to_string(),
                 "device_id": self.config.identity.device_id().to_string(),
                 "relay_only": self.config.node_config.lan.as_ref().map(|l| l.relay_only).unwrap_or(true),
+                "heartbeat_interval_secs": self.config.node_config.relay.heartbeat_interval.as_secs(),
                 "lan_listen_addr": serde_json::Value::Null,
                 "paths": {},
                 "discovered_lan_peers": [],
@@ -391,6 +393,25 @@ impl axon_client_t {
                 .await
                 .map_err(SdkError::from)
         })
+    }
+
+    pub(crate) fn notify_network_changed(&self) -> Result<(), SdkError> {
+        let running = self.running_arc()?;
+        running.node.notify_network_changed();
+        Ok(())
+    }
+
+    pub(crate) fn set_heartbeat_interval(&self, interval_secs: u32) -> Result<(), SdkError> {
+        if !(5..=120).contains(&interval_secs) {
+            return Err(SdkError::invalid_arg(
+                "heartbeat interval_secs must be between 5 and 120",
+            ));
+        }
+        let running = self.running_arc()?;
+        running
+            .node
+            .set_heartbeat_interval(Duration::from_secs(interval_secs as u64));
+        Ok(())
     }
 
     pub(crate) fn poll_event(&self, timeout_ms: u32) -> Result<Option<(u32, Vec<u8>)>, SdkError> {
@@ -512,14 +533,46 @@ impl axon_client_t {
         limit: u32,
     ) -> Result<String, SdkError> {
         let running = self.running_arc()?;
-        let msgs = running
-            .im
-            .list_messages(conversation_id, (limit as usize).clamp(1, 5000))?;
+        let normalized = conversation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|trimmed| {
+                if trimmed.starts_with("dm:") || trimmed.starts_with("group:") {
+                    trimmed.to_string()
+                } else if let Ok(gid) = trimmed.parse::<GroupId>() {
+                    let is_group = running
+                        .im
+                        .list_groups()
+                        .iter()
+                        .any(|g| g.group_id() == Some(gid));
+                    if is_group {
+                        axon_svc_im::group_conv_id(gid)
+                    } else if let Ok(uid) = trimmed.parse::<UserId>() {
+                        axon_svc_im::dm_conv_id(uid)
+                    } else {
+                        axon_svc_im::group_conv_id(gid)
+                    }
+                } else if let Ok(uid) = trimmed.parse::<UserId>() {
+                    axon_svc_im::dm_conv_id(uid)
+                } else {
+                    trimmed.to_string()
+                }
+            });
+        let msgs = running.im.list_messages_with_conversation(
+            normalized.as_deref(),
+            (limit as usize).clamp(1, 5000),
+        )?;
         let arr: Vec<_> = msgs
             .into_iter()
-            .map(|m| {
+            .map(|(cid, m)| {
+                let bare_conv_id = cid
+                    .strip_prefix("dm:")
+                    .or_else(|| cid.strip_prefix("group:"))
+                    .unwrap_or(&cid)
+                    .to_string();
                 json!({
                     "msg_id": m.msg_id.to_string(),
+                    "conversation_id": bare_conv_id,
                     "conversation_kind": m.conversation_kind,
                     "group_id": m.group_id.map(|g| g.to_string()),
                     "sender_user_id": m.sender_user_id.to_string(),
@@ -661,13 +714,28 @@ impl axon_client_t {
         let mode_action = ModeChangeAction::try_from_u8(action)
             .map_err(|e| SdkError::invalid_arg(format!("invalid mode action: {e}")))?;
         let attached = get_attached_terminal(&running, sid)?;
-        rt.block_on(async move {
+        let events = Arc::clone(&self.events);
+        let notify = rt.block_on(async move {
             attached
                 .change_mode(mode_action)
                 .await
-                .map(|_| ())
                 .map_err(SdkError::from)
-        })
+        })?;
+        if let (Ok(mode), Ok(your_access)) = (
+            TermMode::try_from_u8(notify.mode),
+            AttachMode::try_from_u8(notify.your_access),
+        ) {
+            let (ty, payload) = encode_terminal_event(
+                sid,
+                TerminalEvent::ModeChanged {
+                    mode,
+                    writer: notify.writer_device_id,
+                    your_access,
+                },
+            );
+            events.push(ty, payload);
+        }
+        Ok(())
     }
 
     pub(crate) fn term_detach(&self, session_id_str: &str) -> Result<(), SdkError> {
@@ -734,6 +802,9 @@ impl axon_client_t {
                     "version": a.version,
                     "available": a.available,
                     "active_tasks": a.active_tasks,
+                    "models": a.models.unwrap_or_default(),
+                    "default_model": a.default_model,
+                    "workspaces": a.workspaces.unwrap_or_default(),
                 })
             })
             .collect();
@@ -856,6 +927,17 @@ fn register_attached_terminal(
     mut attached: AttachedTerminal,
 ) {
     let sid = attached.session.session_id;
+    if let Ok(mode) = TermMode::try_from_u8(attached.session.mode) {
+        let (ty, payload) = encode_terminal_event(
+            sid,
+            TerminalEvent::ModeChanged {
+                mode,
+                writer: attached.session.writer_device_id,
+                your_access: attached.current_access(),
+            },
+        );
+        events.push(ty, payload);
+    }
     let (_dummy_tx, dummy_rx) = tokio::sync::mpsc::channel(1);
     let mut rx = std::mem::replace(&mut attached.events, dummy_rx);
     let pump_handle = tokio::spawn(async move {

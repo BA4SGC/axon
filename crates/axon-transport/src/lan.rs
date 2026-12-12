@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info, warn};
 
-use crate::framing::{read_outer_frame, write_outer_frame};
+use crate::framing::{write_outer_frame, OuterFrameReader};
 use crate::mdns::{MdnsAdvertisement, MdnsDiscoveredPeer, MdnsEvent, MdnsHandle};
 use crate::priority::{priority_channel, PriorityReceiver, PrioritySender};
 use crate::tls::{build_lan_opportunistic_client_tls_config, build_lan_server_tls_config};
@@ -495,9 +495,8 @@ async fn drive_lan_stream<S>(
     }
 
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let mut ping_interval = tokio::time::interval(shared.config.heartbeat_interval);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    ping_interval.tick().await;
+    let mut frame_reader = OuterFrameReader::new(MAX_FRAME_PAYLOAD);
+    let mut next_ping_at = tokio::time::Instant::now() + shared.config.heartbeat_interval;
     let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
     let mut ping_seq = 1u64;
 
@@ -516,11 +515,20 @@ async fn drive_lan_stream<S>(
                     0,
                     payload,
                 ) {
-                    let _ = write_outer_frame(&mut writer, &f, MAX_FRAME_PAYLOAD).await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        write_outer_frame(&mut writer, &f, MAX_FRAME_PAYLOAD),
+                    )
+                    .await;
                 }
             }
             break format!("closed ({reason:?})");
         }
+
+        let ping_wake = match pending_ping {
+            Some((_, sent_at)) => sent_at + shared.config.heartbeat_timeout,
+            None => next_ping_at,
+        };
 
         tokio::select! {
             _ = shared.shutdown_notify.notified() => {
@@ -529,7 +537,7 @@ async fn drive_lan_stream<S>(
             _ = conn.close_notify.notified() => {
                 continue;
             }
-            _ = ping_interval.tick() => {
+            _ = tokio::time::sleep_until(ping_wake) => {
                 if let Some((_, sent_at)) = pending_ping {
                     if sent_at.elapsed() >= shared.config.heartbeat_timeout {
                         break "lan heartbeat timeout".to_string();
@@ -545,10 +553,19 @@ async fn drive_lan_stream<S>(
                         encode_ping_token(token),
                     ) {
                         Ok(ping) => {
-                            if let Err(e) = write_outer_frame(&mut writer, &ping, MAX_FRAME_PAYLOAD).await {
-                                break format!("lan ping write error: {e}");
+                            match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                write_outer_frame(&mut writer, &ping, MAX_FRAME_PAYLOAD),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => break format!("lan ping write error: {e}"),
+                                Err(_) => break "lan ping write timeout".to_string(),
                             }
-                            pending_ping = Some((token, tokio::time::Instant::now()));
+                            let sent_now = tokio::time::Instant::now();
+                            pending_ping = Some((token, sent_now));
+                            next_ping_at = sent_now + shared.config.heartbeat_interval;
                         }
                         Err(e) => break e.to_string(),
                     }
@@ -558,11 +575,18 @@ async fn drive_lan_stream<S>(
                 let Some((_prio, frame)) = maybe_out else {
                     continue;
                 };
-                if let Err(e) = write_outer_frame(&mut writer, &frame, MAX_FRAME_PAYLOAD).await {
-                    break format!("lan write error: {e}");
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    write_outer_frame(&mut writer, &frame, MAX_FRAME_PAYLOAD),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => break format!("lan write error: {e}"),
+                    Err(_) => break "lan write timeout".to_string(),
                 }
             }
-            read_res = read_outer_frame(&mut reader, MAX_FRAME_PAYLOAD) => {
+            read_res = frame_reader.read_frame(&mut reader) => {
                 let frame = match read_res {
                     Ok(f) => f,
                     Err(e) => break format!("lan read error: {e}"),
@@ -577,7 +601,11 @@ async fn drive_lan_stream<S>(
                                 frame.header.correlation_id,
                                 encode_ping_token(token),
                             ) {
-                                let _ = write_outer_frame(&mut writer, &pong, MAX_FRAME_PAYLOAD).await;
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(5),
+                                    write_outer_frame(&mut writer, &pong, MAX_FRAME_PAYLOAD),
+                                )
+                                .await;
                             }
                         }
                     }

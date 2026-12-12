@@ -70,6 +70,12 @@ struct Args {
     allowed_workspaces: Vec<PathBuf>,
 
     #[arg(
+        long = "default-model",
+        help = "Default AI model (provider/model) for remote agent tasks when client does not override"
+    )]
+    default_model: Option<String>,
+
+    #[arg(
         long,
         default_value_t = 60,
         help = "Fail-closed timeout seconds for agent approval prompts"
@@ -223,6 +229,7 @@ async fn main() -> Result<()> {
         AgentHostConfig {
             allowed_workspaces: args.allowed_workspaces,
             default_prompt_timeout_sec: args.prompt_timeout_secs,
+            default_model: args.default_model,
         },
         Some(host_svc.clone()),
     );

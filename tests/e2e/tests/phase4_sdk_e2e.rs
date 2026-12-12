@@ -116,6 +116,7 @@ async fn run_c_smoke_binary(bin: &Path, use_asan: bool, invite_code: &str) {
         AgentHostConfig {
             allowed_workspaces: vec![allowed_ws.path().to_path_buf()],
             default_prompt_timeout_sec: 10,
+            default_model: None,
         },
         None,
         backends,

@@ -528,6 +528,7 @@ async fn e2e_friend_denied_agent_control_and_fail_closed_prompt_approval() {
         AgentHostConfig {
             allowed_workspaces: vec![allowed_ws.path().to_path_buf()],
             default_prompt_timeout_sec: 2,
+            default_model: None,
         },
         None,
         backends,

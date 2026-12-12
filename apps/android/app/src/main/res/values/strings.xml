@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Axon</string>
+    <string name="channel_service_name">Axon Background Connection</string>
+    <string name="channel_approval_name">AI Agent Approvals</string>
+    <string name="channel_im_name">Encrypted Messages</string>
+</resources>

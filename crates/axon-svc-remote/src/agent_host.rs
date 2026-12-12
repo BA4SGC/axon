@@ -25,6 +25,7 @@ use crate::RemoteError;
 pub struct AgentHostConfig {
     pub allowed_workspaces: Vec<PathBuf>,
     pub default_prompt_timeout_sec: u32,
+    pub default_model: Option<String>,
 }
 
 impl Default for AgentHostConfig {
@@ -32,6 +33,7 @@ impl Default for AgentHostConfig {
         Self {
             allowed_workspaces: Vec::new(),
             default_prompt_timeout_sec: 60,
+            default_model: None,
         }
     }
 }
@@ -65,11 +67,14 @@ impl AgentHostService {
         remote_host: Option<RemoteHostService>,
     ) -> Self {
         let mut initial_backends: HashMap<String, Arc<dyn AgentBackend>> = HashMap::new();
-        let acp = Arc::new(OpenCodeAcpBackend::detect(
+        let acp = Arc::new(OpenCodeAcpBackend::detect_with_default_model(
             config.default_prompt_timeout_sec,
+            config.default_model.clone(),
         ));
         initial_backends.insert(acp.info().agent_id, acp);
-        let cli = Arc::new(OpenCodeCliBackend::detect());
+        let cli = Arc::new(OpenCodeCliBackend::detect_with_default_model(
+            config.default_model.clone(),
+        ));
         initial_backends.insert(cli.info().agent_id, cli);
 
         Self::start_with_backends(node, config, remote_host, initial_backends)
@@ -215,10 +220,21 @@ impl AgentHostService {
             );
             return Ok(());
         }
+        let workspaces = self.discover_selectable_workspaces();
         let mut agents = self
             .backends
             .lock()
-            .map(|m| m.values().map(|b| b.info()).collect::<Vec<_>>())
+            .map(|m| {
+                m.values()
+                    .map(|b| {
+                        let mut info = b.info();
+                        if info.workspaces.is_none() && !workspaces.is_empty() {
+                            info.workspaces = Some(workspaces.clone());
+                        }
+                        info
+                    })
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         agents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
         let resp = AgentListResp {
@@ -256,8 +272,8 @@ impl AgentHostService {
 
         let req: AgentTaskSubmitReq = decode_cbor(&inc.packet.body)?;
         let workspace = match req.workspace {
-            Some(ref w) => {
-                let p = PathBuf::from(w);
+            Some(ref w) if !w.trim().is_empty() => {
+                let p = PathBuf::from(w.trim());
                 if !self.is_workspace_allowed(&p) {
                     self.send_error(
                         inc.sender_device_id,
@@ -270,7 +286,11 @@ impl AgentHostService {
                 }
                 Some(p)
             }
-            None => None,
+            _ => self
+                .config
+                .allowed_workspaces
+                .first()
+                .and_then(|p| std::fs::canonicalize(p).ok().or_else(|| Some(p.clone()))),
         };
 
         let backend = self
@@ -645,6 +665,74 @@ impl AgentHostService {
                 .node
                 .send_inner_existing_session(peer, Priority::P2, &pkt);
         }
+    }
+
+    fn discover_selectable_workspaces(&self) -> Vec<String> {
+        let mut results: Vec<String> = Vec::new();
+        let mut push_unique = |path: &Path| {
+            if results.len() >= 48 {
+                return;
+            }
+            let s = path.to_string_lossy().into_owned();
+            if !s.is_empty() && !results.iter().any(|existing| existing == &s) {
+                results.push(s);
+            }
+        };
+
+        let roots: Vec<PathBuf> = if !self.config.allowed_workspaces.is_empty() {
+            self.config
+                .allowed_workspaces
+                .iter()
+                .filter_map(|p| std::fs::canonicalize(p).ok())
+                .collect()
+        } else {
+            std::env::current_dir()
+                .ok()
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .into_iter()
+                .collect()
+        };
+
+        if let Ok(cwd) = std::env::current_dir().and_then(std::fs::canonicalize) {
+            if self.is_workspace_allowed(&cwd) {
+                push_unique(&cwd);
+            }
+        }
+
+        for root in &roots {
+            push_unique(root);
+        }
+
+        for root in &roots {
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            let mut subdirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str.starts_with('.')
+                        || name_str == "target"
+                        || name_str == "node_modules"
+                    {
+                        return None;
+                    }
+                    let ft = entry.file_type().ok()?;
+                    if !ft.is_dir() {
+                        return None;
+                    }
+                    std::fs::canonicalize(entry.path()).ok()
+                })
+                .filter(|p| self.is_workspace_allowed(p))
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                push_unique(&sub);
+            }
+        }
+
+        results
     }
 
     fn is_workspace_allowed(&self, requested: &Path) -> bool {

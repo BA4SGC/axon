@@ -106,6 +106,7 @@ pub(crate) struct EstablishedSession {
 struct PendingInitiator {
     epoch: u32,
     pattern: NoisePatternKind,
+    msg1: Vec<u8>,
     handshake: NoiseHandshake,
     waiters: Vec<oneshot::Sender<Result<(), String>>>,
 }
@@ -134,6 +135,7 @@ pub(crate) struct NodeInner {
     pub(crate) sessions: Mutex<HashMap<DeviceId, EstablishedSession>>,
     pending_init: Mutex<HashMap<DeviceId, PendingInitiator>>,
     pending_resp: Mutex<HashMap<(DeviceId, u32), PendingResponder>>,
+    last_session_heal: Mutex<HashMap<DeviceId, Instant>>,
     pub(crate) lan: Option<LanTransportHandle>,
     pub(crate) path_manager: Mutex<PathManager>,
     pub(crate) trusted_lan_peers: Mutex<HashSet<DeviceId>>,
@@ -209,6 +211,7 @@ impl AxonNode {
             sessions: Mutex::new(HashMap::new()),
             pending_init: Mutex::new(HashMap::new()),
             pending_resp: Mutex::new(HashMap::new()),
+            last_session_heal: Mutex::new(HashMap::new()),
             lan: lan_handle,
             path_manager: Mutex::new(path_manager),
             trusted_lan_peers: Mutex::new(trusted_lan_peers),
@@ -437,6 +440,15 @@ impl AxonNode {
             if let Ok(mut map) = self.inner.lan_conn_to_peer.lock() {
                 map.clear();
             }
+            if let Ok(mut pending) = self.inner.pending_lan_init.lock() {
+                pending.clear();
+            }
+            if let Ok(mut pending) = self.inner.pending_lan_resp.lock() {
+                pending.clear();
+            }
+            if let Ok(mut probes) = self.inner.pending_path_probes.lock() {
+                probes.clear();
+            }
             let demoted = self
                 .inner
                 .path_manager
@@ -467,6 +479,79 @@ impl AxonNode {
 
     pub fn close_lan_connection_for_peer(&self, peer: DeviceId) {
         close_lan_connections_for_peer(&self.inner, peer, GoAwayReason::NormalShutdown);
+    }
+
+    pub fn invalidate_relay_session(&self, peer: DeviceId) {
+        if let Ok(mut sessions) = self.inner.sessions.lock() {
+            sessions.remove(&peer);
+        }
+    }
+
+    pub fn notify_network_changed(&self) {
+        let mut conn_ids = Vec::new();
+        if let Ok(mut sessions) = self.inner.lan_sessions.lock() {
+            conn_ids.extend(sessions.keys().copied());
+            sessions.clear();
+        }
+        if let Ok(mut map) = self.inner.lan_conn_to_peer.lock() {
+            conn_ids.extend(map.keys().copied());
+            map.clear();
+        }
+        if let Ok(mut pending) = self.inner.pending_lan_init.lock() {
+            conn_ids.extend(pending.keys().copied());
+            pending.clear();
+        }
+        if let Ok(mut pending) = self.inner.pending_lan_resp.lock() {
+            conn_ids.extend(pending.keys().copied());
+            pending.clear();
+        }
+        if let Ok(mut probes) = self.inner.pending_path_probes.lock() {
+            probes.clear();
+        }
+        if let Some(ref lan) = self.inner.lan {
+            conn_ids.sort_unstable();
+            conn_ids.dedup();
+            for conn_id in conn_ids {
+                lan.close_connection(conn_id, GoAwayReason::NormalShutdown);
+            }
+        }
+        let demoted = self
+            .inner
+            .path_manager
+            .lock()
+            .map(|mut pm| pm.demote_all_to_relay())
+            .unwrap_or_default();
+        for (peer, path) in demoted {
+            let _ = self
+                .inner
+                .events_tx
+                .send(NodeEvent::PathSwitched { peer, path });
+        }
+
+        self.inner.relay.notify_network_changed();
+
+        if !self.is_relay_only() {
+            let peers: Vec<DeviceId> = self
+                .inner
+                .trusted_lan_peers
+                .lock()
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            for peer in peers {
+                if let Ok(mut pm) = self.inner.path_manager.lock() {
+                    pm.reset_probe_cooldown(peer);
+                }
+                try_probe_lan_peer(&self.inner, peer, true);
+            }
+        }
+    }
+
+    pub fn set_heartbeat_interval(&self, interval: Duration) {
+        self.inner.relay.set_heartbeat_interval(interval);
+    }
+
+    pub fn heartbeat_interval(&self) -> Duration {
+        self.inner.relay.heartbeat_interval()
     }
 
     pub async fn wait_path_kind(
@@ -929,6 +1014,7 @@ pub(crate) async fn ensure_relay_session_inner(
                 PendingInitiator {
                     epoch,
                     pattern: NoisePatternKind::Xx,
+                    msg1: msg1.clone(),
                     handshake: hs,
                     waiters: vec![wait_tx],
                 },
@@ -1068,6 +1154,7 @@ async fn run_inbound_loop(inner: Arc<NodeInner>, mut rx: mpsc::Receiver<Transpor
         match ev {
             TransportEvent::Connected(auth_resp) => {
                 let _ = inner.events_tx.send(NodeEvent::RelayConnected);
+                retransmit_pending_relay_handshakes(&inner);
                 if auth_resp.pending_mailbox_count > 0 {
                     let _ = inner
                         .events_tx
@@ -1549,20 +1636,26 @@ async fn handle_transport_frame(
     let (sender_user_id, sender_device_id, sender_sign_pub, plaintext) = {
         let mut sessions = inner.sessions.lock().map_err(|_| CoreError::Shutdown)?;
         let Some(sess) = sessions.get_mut(&route.source_device_id) else {
+            drop(sessions);
             debug!(
                 source = %route.source_device_id,
                 epoch = route.session_epoch,
                 "dropping transport frame for unknown session"
             );
+            maybe_heal_desynced_relay_session(inner, route.source_device_id);
             return Ok(());
         };
         if sess.transport.session_epoch() != route.session_epoch {
+            let expected = sess.transport.session_epoch();
+            sessions.remove(&route.source_device_id);
+            drop(sessions);
             debug!(
                 source = %route.source_device_id,
                 got = route.session_epoch,
-                expected = sess.transport.session_epoch(),
+                expected,
                 "dropping transport frame for stale session_epoch"
             );
+            maybe_heal_desynced_relay_session(inner, route.source_device_id);
             return Ok(());
         }
 
@@ -1706,6 +1799,74 @@ pub(crate) fn handle_core_control(
         _ => {}
     }
     Ok(())
+}
+
+fn retransmit_pending_relay_handshakes(inner: &Arc<NodeInner>) {
+    let entries: Vec<(DeviceId, u32, NoisePatternKind, Vec<u8>)> = inner
+        .pending_init
+        .lock()
+        .ok()
+        .map(|map| {
+            map.iter()
+                .map(|(&peer, p)| (peer, p.epoch, p.pattern, p.msg1.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (peer_device_id, epoch, pattern, msg1) in entries {
+        let env = NoiseHandshakeEnvelope {
+            pattern,
+            step: 1,
+            message: msg1,
+        };
+        if let Ok(ciphertext) = env.encode() {
+            let route = RouteUnicast {
+                source_device_id: inner.identity.device_id(),
+                target_device_id: peer_device_id,
+                msg_id: new_msg_id(),
+                ttl_sec: 0,
+                enc_mode: EncMode::NoiseHandshake,
+                session_epoch: epoch,
+                nonce: 0,
+                ciphertext,
+            };
+            let _ = inner
+                .relay
+                .send_unicast(Priority::P0, FrameFlags::EMPTY, &route);
+        }
+    }
+}
+
+fn maybe_heal_desynced_relay_session(inner: &Arc<NodeInner>, peer_device_id: DeviceId) {
+    if !inner.relay.is_connected() {
+        return;
+    }
+    let now = Instant::now();
+    let should_trigger = if let Ok(mut map) = inner.last_session_heal.lock() {
+        if map.len() > 256 {
+            map.retain(|_, ts| ts.elapsed() < Duration::from_secs(60));
+        }
+        match map.get(&peer_device_id) {
+            Some(prev) if prev.elapsed() < Duration::from_secs(2) => false,
+            _ => {
+                map.insert(peer_device_id, now);
+                true
+            }
+        }
+    } else {
+        false
+    };
+    if !should_trigger {
+        return;
+    }
+    info!(
+        peer = %peer_device_id,
+        "received relay transport frame for unknown/stale session; initiating Noise_XX session heal"
+    );
+    let inner_bg = Arc::clone(inner);
+    tokio::spawn(async move {
+        let _ = ensure_relay_session_inner(&inner_bg, peer_device_id, Duration::from_secs(5)).await;
+    });
 }
 
 fn apply_verified_revocation(

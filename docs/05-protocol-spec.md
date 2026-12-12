@@ -303,7 +303,10 @@ Phase 1 起在 `crates/axon-wire/tests/golden_vectors.rs` 维护标准跨语言�
 ### B.4 `RemoteAgent (0x04)` 整数键表
 
 - 扩展通用错误码（补充至 `InnerError.code`）：`60=ERR_AGENT_NOT_FOUND, 61=ERR_TASK_NOT_FOUND, 62=ERR_PROMPT_NOT_FOUND, 63=ERR_PROMPT_EXPIRED, 64=ERR_WORKSPACE_DENIED`
-- 复用子结构 `AgentInfo`：`{ 0: agent_id(text), 1: name(text), 2: backend_kind(u8: 1=OpenCodeAcp, 2=OpenCodeCli, 3=Scripted), 3: version(text), 4: available(bool), 5: active_tasks(u32) }`
+- 复用子结构 `AgentInfo`：`{ 0: agent_id(text), 1: name(text), 2: backend_kind(u8: 1=OpenCodeAcp, 2=OpenCodeCli, 3=Scripted), 3: version(text), 4: available(bool), 5: active_tasks(u32), 6?: models([text]), 7?: default_model(text), 8?: workspaces([text]) }`
+  - `6?: models`：主机探测到的可用模型列表（如 `["zhipuai-coding-plan/glm-5.3-flash", ...]`），旧版节点未携带时解码为 `None`；
+  - `7?: default_model`：主机为该 Agent 选定的默认模型 ID（未显式指定 `AGENT_TASK_SUBMIT.model` 时使用）；
+  - `8?: workspaces`：主机根据工作区白名单（或当前工作目录）枚举的可选工作目录列表，便于客户端下拉点选而无需手输路径。
 - **`0x0301 AGENT_LIST_REQ`**：`{}`；**`AGENT_LIST_RESP`**：`{ 0: req_seq(u64), 1: agents([AgentInfo]) }`
 - **`0x0302 AGENT_TASK_SUBMIT`**（req）：`{ 0: task_id(b16), 1: agent_id(text), 2: prompt(text), 3?: workspace(text), 4?: session_id(b16), 5?: model(text) }`
   - （resp）：`{ 0: req_seq(u64), 1: task_id(b16), 2: accepted(bool), 3?: session_id(b16), 4?: message(text) }`

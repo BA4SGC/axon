@@ -142,6 +142,12 @@ pub struct AgentInfo {
     pub available: bool,
     #[n(5)]
     pub active_tasks: u32,
+    #[n(6)]
+    pub models: Option<Vec<String>>,
+    #[n(7)]
+    pub default_model: Option<String>,
+    #[n(8)]
+    pub workspaces: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]

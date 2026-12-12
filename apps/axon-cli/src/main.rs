@@ -309,6 +309,8 @@ enum AgentCommands {
         prompt: String,
         #[arg(long, help = "Optional workspace directory path on host")]
         workspace: Option<String>,
+        #[arg(long, help = "Optional model ID override (provider/model)")]
+        model: Option<String>,
         #[arg(long, help = "Optional bound terminal SessionID (Base32)")]
         session: Option<String>,
         #[arg(
@@ -755,9 +757,24 @@ async fn main() -> Result<()> {
                 let agents = client.list_agents(host_id).await?;
                 for a in agents {
                     println!(
-                        "{}  name=\"{}\"  version={}  available={}  active={}",
-                        a.agent_id, a.name, a.version, a.available, a.active_tasks
+                        "{}  name=\"{}\"  version={}  available={}  active={}  default_model={}",
+                        a.agent_id,
+                        a.name,
+                        a.version,
+                        a.available,
+                        a.active_tasks,
+                        a.default_model.as_deref().unwrap_or("-")
                     );
+                    if let Some(models) = a.models {
+                        if !models.is_empty() {
+                            println!("  models: {}", models.join(", "));
+                        }
+                    }
+                    if let Some(workspaces) = a.workspaces {
+                        if !workspaces.is_empty() {
+                            println!("  workspaces: {}", workspaces.join(", "));
+                        }
+                    }
                 }
                 node.shutdown();
             }
@@ -767,6 +784,7 @@ async fn main() -> Result<()> {
                 agent,
                 prompt,
                 workspace,
+                model,
                 session,
                 timeout_secs,
             } => {
@@ -788,7 +806,7 @@ async fn main() -> Result<()> {
                             prompt,
                             workspace,
                             session_id,
-                            model: None,
+                            model,
                         },
                     )
                     .await?;

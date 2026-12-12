@@ -121,7 +121,10 @@ trait AgentBackend {
 ### A.2 `axon-svc-remote` 的 `AgentBackend` 落地策略
 
 - 抽象 `AgentBackend` trait，内置三类实现：
-  1. `OpenCodeAcpBackend`：直接拉起 `opencode acp`，完整支持流式增量事件、工具状态、`session/request_permission` → `AGENT_PROMPT_ASK` / `AGENT_PROMPT_REPLY` 超时自动拒绝（Fail-Closed）与 `session/cancel`。
-  2. `OpenCodeCliBackend`：拉起 `opencode run --format json` 消费 JSON 行输出，支持取消子进程与工作区白名单校验。
+  1. `OpenCodeAcpBackend`：直接拉起 `opencode acp`，完成 `initialize` → `session/new` →（若指定或配置默认模型则调用 `session/set_config_option(configId="model")`）→ `session/prompt` 完整流程；支持流式增量事件、工具调用摘要、`session/request_permission` → `AGENT_PROMPT_ASK` / `AGENT_PROMPT_REPLY` 超时自动拒绝（Fail-Closed）与 `session/cancel`。
+  2. `OpenCodeCliBackend`：拉起 `opencode run --format json --thinking [--model <provider/model>]` 消费结构化 JSON 行输出（区分支撑思考过程 `reasoning`、回答正文 `text` 与工具状态），支持取消子进程与工作区白名单校验。
   3. `ScriptedAgentBackend`（测试与离线验证用）：确定性触发流式输出、高风险工具审批询问与取消信号，用于自动化 E2E 回归验证 Fail-Closed 超时、跨用户审批拒绝与人工接管抢占。
+- **模型探测、默认模型与可选工作区**：
+  - `axond` 启动时通过 `opencode models` 探测主机可用模型列表，并在 `AgentInfo` 中返回 `models`、`default_model` 与依据 `--workspace-allow` 枚举出的可选目录 `workspaces`。
+  - 通过 `--default-model <provider/model>` 可显式设定默认模型；若未显式配置且主机已安装 `zhipuai-coding-plan/glm-5.3-flash`，Axon 远程触发的 OpenCode 会话默认优先选用 `zhipuai-coding-plan/glm-5.3-flash` 以获得移动端低延迟交互体验，客户端亦可按任务覆盖指定任意可用模型。
 - **与终端写锁仲裁联动**：提交任务若绑定 `session_id`，`RemoteHostService` 自动将该终端会话置为 `AgentActive`（新挂载端强制只读）；当高可信人类客户端触发 `TERM_MODE_CHANGE(RequestControl / ForceTakeover)` 时，`axond` 自动向关联 Agent 任务下发取消/暂停信号并推送 `PausedByTakeover` 事件，确保 AI 与人工永不冲突写入。

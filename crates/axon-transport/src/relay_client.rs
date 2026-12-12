@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_rustls::TlsConnector;
 use tracing::{debug, info, warn};
 
-use crate::framing::{read_outer_frame, write_outer_frame};
+use crate::framing::{read_outer_frame, write_outer_frame, OuterFrameReader};
 use crate::priority::{priority_channel, PriorityReceiver, PrioritySender};
 use crate::tls::{build_client_tls_config, RelayTlsMode};
 use crate::TransportError;
@@ -72,6 +72,9 @@ pub enum TransportEvent {
     GoAway(GoAway),
 }
 
+pub const MIN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+pub const MAX_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(120);
+
 #[derive(Clone)]
 pub struct RelayClientHandle {
     outbound: PrioritySender<OuterFrame>,
@@ -79,6 +82,10 @@ pub struct RelayClientHandle {
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
     connected_notify: Arc<Notify>,
+    reconnect_gen: Arc<AtomicU64>,
+    reconnect_notify: Arc<Notify>,
+    heartbeat_ms: Arc<AtomicU64>,
+    heartbeat_notify: Arc<Notify>,
     next_corr_id: Arc<AtomicU32>,
 }
 
@@ -166,10 +173,28 @@ impl RelayClientHandle {
         Ok(corr)
     }
 
+    pub fn notify_network_changed(&self) {
+        self.reconnect_gen.fetch_add(1, Ordering::AcqRel);
+        self.reconnect_notify.notify_waiters();
+    }
+
+    pub fn set_heartbeat_interval(&self, interval: Duration) {
+        let clamped = interval.clamp(MIN_HEARTBEAT_INTERVAL, MAX_HEARTBEAT_INTERVAL);
+        self.heartbeat_ms
+            .store(clamped.as_millis() as u64, Ordering::Release);
+        self.heartbeat_notify.notify_waiters();
+    }
+
+    pub fn heartbeat_interval(&self) -> Duration {
+        Duration::from_millis(self.heartbeat_ms.load(Ordering::Acquire))
+    }
+
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
         self.outbound.close();
         self.shutdown_notify.notify_waiters();
+        self.reconnect_notify.notify_waiters();
+        self.heartbeat_notify.notify_waiters();
         self.connected_notify.notify_waiters();
     }
 }
@@ -187,6 +212,14 @@ pub fn spawn_relay_client(
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_notify = Arc::new(Notify::new());
     let connected_notify = Arc::new(Notify::new());
+    let reconnect_gen = Arc::new(AtomicU64::new(0));
+    let reconnect_notify = Arc::new(Notify::new());
+    let initial_hb_ms = config
+        .heartbeat_interval
+        .clamp(MIN_HEARTBEAT_INTERVAL, MAX_HEARTBEAT_INTERVAL)
+        .as_millis() as u64;
+    let heartbeat_ms = Arc::new(AtomicU64::new(initial_hb_ms));
+    let heartbeat_notify = Arc::new(Notify::new());
 
     let handle = RelayClientHandle {
         outbound: outbound_tx,
@@ -194,6 +227,10 @@ pub fn spawn_relay_client(
         shutdown: Arc::clone(&shutdown),
         shutdown_notify: Arc::clone(&shutdown_notify),
         connected_notify: Arc::clone(&connected_notify),
+        reconnect_gen: Arc::clone(&reconnect_gen),
+        reconnect_notify: Arc::clone(&reconnect_notify),
+        heartbeat_ms: Arc::clone(&heartbeat_ms),
+        heartbeat_notify: Arc::clone(&heartbeat_notify),
         next_corr_id: Arc::new(AtomicU32::new(10)),
     };
 
@@ -208,6 +245,10 @@ pub fn spawn_relay_client(
         shutdown,
         shutdown_notify,
         connected_notify,
+        reconnect_gen,
+        reconnect_notify,
+        heartbeat_ms,
+        heartbeat_notify,
     ));
 
     Ok((handle, event_rx))
@@ -225,11 +266,16 @@ async fn run_relay_loop(
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
     connected_notify: Arc<Notify>,
+    reconnect_gen: Arc<AtomicU64>,
+    reconnect_notify: Arc<Notify>,
+    heartbeat_ms: Arc<AtomicU64>,
+    heartbeat_notify: Arc<Notify>,
 ) {
     let connector = TlsConnector::from(tls_cfg);
     let mut backoff = config.reconnect_base;
 
     while !shutdown.load(Ordering::Acquire) {
+        let seen_gen = reconnect_gen.load(Ordering::Acquire);
         match connect_and_run_once(
             &config,
             &connector,
@@ -241,6 +287,11 @@ async fn run_relay_loop(
             &shutdown,
             &shutdown_notify,
             &connected_notify,
+            seen_gen,
+            &reconnect_gen,
+            &reconnect_notify,
+            &heartbeat_ms,
+            &heartbeat_notify,
         )
         .await
         {
@@ -250,6 +301,15 @@ async fn run_relay_loop(
                 connected.store(false, Ordering::Release);
                 let _ = event_tx.send(TransportEvent::Disconnected(reason)).await;
                 break;
+            }
+            Ok(LoopStop::NetworkChanged) => {
+                connected.store(false, Ordering::Release);
+                let _ = event_tx
+                    .send(TransportEvent::Disconnected("network changed".to_string()))
+                    .await;
+                debug!("relay network change signaled, reconnecting immediately");
+                backoff = config.reconnect_base;
+                continue;
             }
             Ok(LoopStop::Disconnected(reason)) => {
                 connected.store(false, Ordering::Release);
@@ -278,12 +338,31 @@ async fn run_relay_loop(
             break;
         }
 
+        if reconnect_gen.load(Ordering::Acquire) != seen_gen {
+            backoff = config.reconnect_base;
+            continue;
+        }
+
         let sleep_dur = jitter_duration(backoff);
+        let net_notified = reconnect_notify.notified();
+        tokio::pin!(net_notified);
+        if reconnect_gen.load(Ordering::Acquire) != seen_gen {
+            backoff = config.reconnect_base;
+            continue;
+        }
+
+        let mut fast_retry = false;
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
+            _ = &mut net_notified => {
+                backoff = config.reconnect_base;
+                fast_retry = true;
+            }
             _ = shutdown_notify.notified() => break,
         }
-        backoff = (backoff * 2).min(config.reconnect_max);
+        if !fast_retry {
+            backoff = (backoff * 2).min(config.reconnect_max);
+        }
     }
 
     connected.store(false, Ordering::Release);
@@ -292,7 +371,39 @@ async fn run_relay_loop(
 enum LoopStop {
     Shutdown,
     Revoked(String),
+    NetworkChanged,
     Disconnected(String),
+}
+
+async fn wait_for_interrupt(
+    seen_gen: u64,
+    reconnect_gen: &AtomicU64,
+    reconnect_notify: &Notify,
+    shutdown: &AtomicBool,
+    shutdown_notify: &Notify,
+) -> LoopStop {
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return LoopStop::Shutdown;
+        }
+        if reconnect_gen.load(Ordering::Acquire) != seen_gen {
+            return LoopStop::NetworkChanged;
+        }
+        let shut = shutdown_notify.notified();
+        let net = reconnect_notify.notified();
+        tokio::pin!(shut);
+        tokio::pin!(net);
+        if shutdown.load(Ordering::Acquire) {
+            return LoopStop::Shutdown;
+        }
+        if reconnect_gen.load(Ordering::Acquire) != seen_gen {
+            return LoopStop::NetworkChanged;
+        }
+        tokio::select! {
+            _ = &mut shut => {}
+            _ = &mut net => {}
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,13 +418,30 @@ async fn connect_and_run_once(
     shutdown: &Arc<AtomicBool>,
     shutdown_notify: &Arc<Notify>,
     connected_notify: &Arc<Notify>,
+    seen_gen: u64,
+    reconnect_gen: &Arc<AtomicU64>,
+    reconnect_notify: &Arc<Notify>,
+    heartbeat_ms: &Arc<AtomicU64>,
+    heartbeat_notify: &Arc<Notify>,
 ) -> Result<LoopStop, TransportError> {
-    let tcp = TcpStream::connect(&config.relay_addr).await?;
+    let tcp = tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&config.relay_addr)) => {
+            res.map_err(|_| TransportError::Timeout)??
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    };
     let _ = tcp.set_nodelay(true);
-    let mut tls = connector
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| TransportError::Tls(e.to_string()))?;
+    let mut tls = tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(10), connector.connect(server_name, tcp)) => {
+            res.map_err(|_| TransportError::Timeout)?
+                .map_err(|e| TransportError::Tls(e.to_string()))?
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    };
 
     let cert = signer.device_cert();
     let device_id = cert.device_id;
@@ -331,14 +459,29 @@ async fn connect_and_run_once(
         1,
         encode_cbor(&hello)?,
     )?;
-    write_outer_frame(&mut tls, &hello_frame, RELAY_MAX_FRAME_PAYLOAD).await?;
+    tokio::select! {
+        res = tokio::time::timeout(
+            Duration::from_secs(10),
+            write_outer_frame(&mut tls, &hello_frame, RELAY_MAX_FRAME_PAYLOAD),
+        ) => {
+            res.map_err(|_| TransportError::Timeout)??;
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    }
 
-    let ch_frame = tokio::time::timeout(
-        Duration::from_secs(10),
-        read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
-    )
-    .await
-    .map_err(|_| TransportError::Timeout)??;
+    let ch_frame = tokio::select! {
+        res = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
+        ) => {
+            res.map_err(|_| TransportError::Timeout)??
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    };
     if ch_frame.header.frame_type == FrameType::GoAway {
         let ga: GoAway = decode_cbor(&ch_frame.payload)?;
         return Err(TransportError::AuthFailed(format!(
@@ -395,14 +538,29 @@ async fn connect_and_run_once(
         2,
         encode_cbor(&auth)?,
     )?;
-    write_outer_frame(&mut tls, &auth_frame, RELAY_MAX_FRAME_PAYLOAD).await?;
+    tokio::select! {
+        res = tokio::time::timeout(
+            Duration::from_secs(10),
+            write_outer_frame(&mut tls, &auth_frame, RELAY_MAX_FRAME_PAYLOAD),
+        ) => {
+            res.map_err(|_| TransportError::Timeout)??;
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    }
 
-    let resp_frame = tokio::time::timeout(
-        Duration::from_secs(10),
-        read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
-    )
-    .await
-    .map_err(|_| TransportError::Timeout)??;
+    let resp_frame = tokio::select! {
+        res = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_outer_frame(&mut tls, RELAY_MAX_FRAME_PAYLOAD),
+        ) => {
+            res.map_err(|_| TransportError::Timeout)??
+        }
+        stop = wait_for_interrupt(seen_gen, reconnect_gen, reconnect_notify, shutdown, shutdown_notify) => {
+            return Ok(stop);
+        }
+    };
     if resp_frame.header.frame_type != FrameType::RelayAuthResp {
         return Err(TransportError::AuthFailed(format!(
             "expected RELAY_AUTH_RESP, got {:?}",
@@ -429,14 +587,13 @@ async fn connect_and_run_once(
     let _ = event_tx.send(TransportEvent::Connected(auth_resp)).await;
 
     let (mut reader, mut writer) = tokio::io::split(tls);
-    let mut ping_interval = tokio::time::interval(config.heartbeat_interval);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    ping_interval.tick().await;
-
+    let mut frame_reader = OuterFrameReader::new(max_frame_payload);
     let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
     let mut ping_seq: u64 = 1;
     let mut p3_ready_at = tokio::time::Instant::now();
+    let mut last_ping_base = tokio::time::Instant::now();
+    let mut next_ping_at =
+        last_ping_base + Duration::from_millis(heartbeat_ms.load(Ordering::Acquire));
 
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -452,24 +609,44 @@ async fn connect_and_run_once(
                     0,
                     payload,
                 ) {
-                    let _ = write_outer_frame(&mut writer, &frame, max_frame_payload).await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        write_outer_frame(&mut writer, &frame, max_frame_payload),
+                    )
+                    .await;
                 }
             }
             return Ok(LoopStop::Shutdown);
         }
 
+        if reconnect_gen.load(Ordering::Acquire) != seen_gen {
+            return Ok(LoopStop::NetworkChanged);
+        }
+
         let now = tokio::time::Instant::now();
         let allow_p3 = now >= p3_ready_at;
         let wait_p3_gate = !allow_p3 && outbound_rx.has_pending_p3();
+        let ping_wake = match pending_ping {
+            Some((_, sent_at)) => sent_at + config.heartbeat_timeout,
+            None => next_ping_at,
+        };
 
         tokio::select! {
             _ = shutdown_notify.notified() => {
                 continue;
             }
+            _ = reconnect_notify.notified() => {
+                continue;
+            }
+            _ = heartbeat_notify.notified() => {
+                let hb = Duration::from_millis(heartbeat_ms.load(Ordering::Acquire));
+                next_ping_at = last_ping_base + hb;
+                continue;
+            }
             _ = tokio::time::sleep_until(p3_ready_at), if wait_p3_gate => {
                 continue;
             }
-            _ = ping_interval.tick() => {
+            _ = tokio::time::sleep_until(ping_wake) => {
                 if let Some((_, sent_at)) = pending_ping {
                     if sent_at.elapsed() >= config.heartbeat_timeout {
                         return Ok(LoopStop::Disconnected("heartbeat timeout".to_string()));
@@ -484,8 +661,21 @@ async fn connect_and_run_once(
                         0,
                         encode_ping_token(token),
                     )?;
-                    write_outer_frame(&mut writer, &ping, max_frame_payload).await?;
-                    pending_ping = Some((token, tokio::time::Instant::now()));
+                    match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        write_outer_frame(&mut writer, &ping, max_frame_payload),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => return Ok(LoopStop::Disconnected(e.to_string())),
+                        Err(_) => return Ok(LoopStop::Disconnected("ping write timeout".to_string())),
+                    }
+                    let sent_now = tokio::time::Instant::now();
+                    pending_ping = Some((token, sent_now));
+                    last_ping_base = sent_now;
+                    let hb = Duration::from_millis(heartbeat_ms.load(Ordering::Acquire));
+                    next_ping_at = sent_now + hb;
                 }
             }
             maybe_out = outbound_rx.recv_gated(allow_p3) => {
@@ -493,14 +683,23 @@ async fn connect_and_run_once(
                     return Ok(LoopStop::Shutdown);
                 };
                 let wire_len = OUTER_HEADER_LEN + frame.payload.len();
-                write_outer_frame(&mut writer, &frame, max_frame_payload).await?;
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    write_outer_frame(&mut writer, &frame, max_frame_payload),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return Ok(LoopStop::Disconnected(e.to_string())),
+                    Err(_) => return Ok(LoopStop::Disconnected("outbound write timeout".to_string())),
+                }
                 if prio == Priority::P3 && p3_rate_limit_bps > 0 {
                     let pacing = Duration::from_secs_f64(wire_len as f64 / p3_rate_limit_bps as f64);
                     let base = tokio::time::Instant::now().max(p3_ready_at);
                     p3_ready_at = base + pacing;
                 }
             }
-            read_res = read_outer_frame(&mut reader, max_frame_payload) => {
+            read_res = frame_reader.read_frame(&mut reader) => {
                 let frame = match read_res {
                     Ok(f) => f,
                     Err(e) => return Ok(LoopStop::Disconnected(e.to_string())),
@@ -515,7 +714,16 @@ async fn connect_and_run_once(
                             frame.header.correlation_id,
                             encode_ping_token(token),
                         )?;
-                        write_outer_frame(&mut writer, &pong, max_frame_payload).await?;
+                        match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            write_outer_frame(&mut writer, &pong, max_frame_payload),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => return Ok(LoopStop::Disconnected(e.to_string())),
+                            Err(_) => return Ok(LoopStop::Disconnected("pong write timeout".to_string())),
+                        }
                     }
                     FrameType::Pong => {
                         let token = decode_ping_token(&frame.payload)?;

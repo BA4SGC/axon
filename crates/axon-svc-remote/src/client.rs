@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axon_core::{AxonNode, VerifiedIncoming};
+use axon_core::{AxonNode, PathKind, VerifiedIncoming};
 use axon_wire::cbor::{decode_cbor, encode_cbor, extract_req_seq, Decode, Encode};
 use axon_wire::{
     term_msg, AttachMode, DeviceId, InnerError, InnerFlags, InnerPacket, ModeChangeAction,
@@ -40,10 +40,13 @@ struct SessionStreamState {
 }
 
 type PendingReplyTx = oneshot::Sender<Result<Vec<u8>, InnerError>>;
+type EarlyOutputChunk = (u64, Vec<u8>);
+type EarlyOutputMap = HashMap<SessionId, Vec<EarlyOutputChunk>>;
 
 struct ClientShared {
     pending_reqs: Mutex<HashMap<u64, PendingReplyTx>>,
     streams: Mutex<HashMap<SessionId, SessionStreamState>>,
+    early_output: Mutex<EarlyOutputMap>,
 }
 
 #[derive(Clone)]
@@ -120,6 +123,7 @@ impl RemoteTerminalClient {
         let shared = Arc::new(ClientShared {
             pending_reqs: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            early_output: Mutex::new(HashMap::new()),
         });
         let shared_loop = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -160,11 +164,29 @@ impl RemoteTerminalClient {
             map.insert(
                 resp.session.session_id,
                 SessionStreamState {
-                    tx,
+                    tx: tx.clone(),
                     access: Arc::clone(&access),
                     last_offset: Arc::clone(&last_offset),
                 },
             );
+        }
+
+        let buffered = self
+            .shared
+            .early_output
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&resp.session.session_id))
+            .unwrap_or_default();
+        for (stream_offset, data) in buffered {
+            let end_offset = stream_offset.saturating_add(data.len() as u64);
+            last_offset.fetch_max(end_offset, Ordering::AcqRel);
+            let _ = tx
+                .send(TerminalEvent::Output {
+                    stream_offset,
+                    data,
+                })
+                .await;
         }
 
         Ok(AttachedTerminal {
@@ -362,6 +384,9 @@ impl RemoteTerminalClient {
                 if let Ok(mut map) = self.shared.pending_reqs.lock() {
                     map.remove(&seq);
                 }
+                if self.node.active_path(host).kind == PathKind::CloudRelay {
+                    self.node.invalidate_relay_session(host);
+                }
                 Err(RemoteError::Timeout)
             }
         }
@@ -430,6 +455,14 @@ async fn run_client_rx_loop(shared: Arc<ClientShared>, mut rx: mpsc::Receiver<Ve
                                 data: td.data,
                             })
                             .await;
+                    } else if let Ok(mut early) = shared.early_output.lock() {
+                        if early.len() >= 16 && !early.contains_key(&td.session_id) {
+                            early.clear();
+                        }
+                        let chunks = early.entry(td.session_id).or_default();
+                        if chunks.len() < 64 {
+                            chunks.push((td.stream_offset, td.data));
+                        }
                     }
                 }
             }
