@@ -1,0 +1,61 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# C / C++ / SDK build artifacts
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.lib
+*.exe
+*.out
+/build/
+/dist/
+/sdk/dist/
+
+# Android / Gradle / Kotlin
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Desktop / Frontend (future Tauri/UI)
+node_modules/
+.vite/
+
+# Local runtime state, databases, secrets
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.p12
+*.env
+.env.*
+*.local.toml
+/runtime/
+/data/
+/secrets/
+
+# Fuzzing corpus & artifacts
+/fuzz/artifacts/
+/fuzz/corpus/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

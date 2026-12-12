@@ -1,0 +1,71 @@
+# 08 工程规范、测试策略与文档治理
+
+- **状态**：Living v0.2
+- **最后更新**：2026-12-12
+
+Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独立的 AI 会话。本规范将质量底线固化在仓库、Git 工作流与自动化检查里，不依赖记忆或口头约定。
+
+## 1. 开发环境与工具链约束
+
+基于当前开发机盘点（2026-12-12）：
+
+- 项目根目录：`/home/wanghao/work/axon`
+- 操作系统：`Ubuntu 26.04.1 LTS (x86_64)`
+- Git：`2.53.0`（托管平台：GitHub）
+- Rust：本机已安装 `stable`（`rustc 1.100.1` / `cargo 1.100.1`）与多个 `nightly` 工具链（全局默认当前为 nightly）
+- 本机 OpenCode：`v2.5.1`
+- `tmux`：当前尚未安装（Phase 0 按需安装）
+
+**工具链硬约定**：
+
+1. 正式代码统一面向 **Rust stable** 编译。进入 Phase 1 初始化 Cargo Workspace 时，在根目录创建 `rust-toolchain.toml` 锁定 `channel = "stable"`，避免受开发机全局 nightly 影响。
+2. 仅 `fuzz/`（`cargo-fuzz`）允许单独使用 nightly 工具链，不得将任何 nightly 特性引入正式 crate。
+
+## 2. Rust 编码与安全规范
+
+1. **零警告基线**：所有提交必须通过 `cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`。
+2. **`unsafe` 最小化**：除 `axon-sdk-ffi` 与必要的底层 PTY/系统适配外，所有 crate 在根部启用 `#![forbid(unsafe_code)]`。允许 `unsafe` 的每处代码块必须附带 `// SAFETY:` 注释说明安全不变量。
+3. **禁止网络路径崩溃**：正式库与 `axon-relay` 严禁对网络输入、文件 IO 或锁结果使用 `.unwrap()` / `.expect()`。库层使用 `thiserror` 定义结构化错误枚举；仅顶层二进制（`axon`、`axond`、`axon-relay`）可用 `anyhow` 补充上下文。
+4. **日志卫生**：统一使用 `tracing` 记录结构化日志。**严禁在任何日志级别输出私钥、会话密钥、邀请码明文、消息明文或终端击键内容**。
+5. **依赖克制**：新增第三方 crate 前须核对维护状态、许可证与传递依赖体积；密码学与网络底座只用业界主流且经过审计的成熟库（`tokio`、`rustls`、`snow`、`ed25519-dalek`、`x25519-dalek`、`blake3`、`rusqlite`、`zeroize`）。
+
+## 3. 分层依赖的自动化守卫
+
+`docs/02-architecture.md` 第 3.2 节定义了 crate 级依赖白名单。Phase 1 建立 Workspace 时同步落地 `scripts/check-layering.sh` 并接入 GitHub Actions CI，通过解析 `cargo metadata` 强制验证：
+
+- 任意内部 crate 的依赖边必须在白名单内；
+- `axon-wire` 的传递依赖中不包含 `tokio`、网络库或密码学库；
+- `axon-relay-core` 与 `axon-relay` 不依赖 `axon-core`、`axon-svc-*` 或 Noise 会话解密代码。
+
+## 4. 四层测试金字塔
+
+“编译通过”不等于“开发完成”。每个模块与阶段必须按四层测试推进：
+
+| 层级 | 覆盖对象 | 工具与方式 | 运行频率 |
+|---|---|---|---|
+| **L1 单元测试** | 协议编解码、ACL 决策表、显式 Nonce 防重放窗口、状态机（接管仲裁、重连退避、四级 QoS 队列） | `cargo test --workspace` | 每次提交 / CI |
+| **L2 协议向量与属性测试** | `axon-wire` 正向/负向 Golden Test Vectors、随机字节流健壮性 | `proptest` + 固定向量文件 | 每次提交 / CI |
+| **L3 端到端集成测试** | 本机同时拉起 `axon-relay` + `axond` + 多个 `axon` 实例，实测：鉴权、断线重连、终端会话存活、跨用户越权拦截、多优先级乱序解密、mDNS/直连切换、C SDK 冒烟 | `tests/e2e/`（零外部依赖，全自动启停） | 每次提交 / CI |
+| **L4 模糊测试（Fuzzing）** | `axon-wire` 帧解析、CBOR 解码、`axon-relay` 外层输入处理 | `cargo-fuzz`（libFuzzer），每次协议改动跑语料回归 | 协议变更与发版前 |
+
+## 5. Git 与 GitHub 工作流
+
+1. **分支策略**：`main` 始终保持可构建、文档与代码同步、测试全绿。大特性在独立分支（如 `feat/phase1-wire`、`docs/protocol-v1`）推进，经自检或 PR 合并回 `main`。
+2. **提交信息规范**（Conventional Commits）：
+   - `docs(protocol): ...`
+   - `feat(wire): ...`
+   - `fix(transport): ...`
+   - `refactor(core): ...`
+   - `test(e2e): ...`
+   - `chore(ci): ...`
+3. **敏感信息防护**：推送 GitHub 前严格核对 `git status` 与 `.gitignore`，严禁将真实云服务器 IP/密钥、邀请码、`.pem`/`.key`、`.db` 数据文件或本地配置文件提交进仓库。
+4. **CI 自动化**：Phase 1 建 Workspace 时同步添加 `.github/workflows/ci.yml`，在 Linux（以及后续 Windows）Runner 上自动执行格式化、Clippy、分层检查、单元测试与 E2E 测试。
+
+## 6. 文档同步与跨会话治理
+
+1. **先文档，后契约代码**：改线协议、加密、权限模型或 C ABI 前，先更新 `docs/` 并按需新增 ADR。
+2. **ADR 保留历史**：被新决策替代的 ADR 不删除，将状态改为 `Superseded by ADR-XXXX`。
+3. **文档状态推进**：
+   - 当前核心文档处于 `Draft v0.2`；
+   - 经负责人确认 `01-vision-and-scope.md` 中剩余待拍板项（`O-2` ~ `O-4`）后，升级为 `Frozen v1.0` 进入 Phase 1 编码；
+   - 每进入或完成一个阶段，同步更新 `docs/09-roadmap.md`。
