@@ -109,18 +109,18 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 ├── README.md
 ├── docs/                         # 设计文档与 ADR（单一事实来源）
 ├── crates/
-│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors（已落地，含 Phase 1/2 向量）
+│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors（已落地，含 Phase 1/2/3 向量）
 │   ├── axon-crypto/              # L1: 密钥、DeviceCert、Noise 在线显式 Nonce + 离线 Noise_X + 本地存储 AEAD（已落地）
-│   ├── axon-transport/           # L2 (节点侧): TLS 1.3、Relay 客户端、QoS 队列、信箱拉取（已落地）；LAN/mDNS（Phase 3）
+│   ├── axon-transport/           # L2 (节点侧): TLS 1.3、Relay 客户端、QoS 队列 + P3 整形、mDNS、LAN 直连与 Path Manager（已落地）
 │   ├── axon-relay-core/          # L2 (中继侧): 准入、路由表、吊销、配额限流与离线密文信箱（已落地）
-│   ├── axon-core/                # L3: 引擎内核、ACL、在线/离线会话、加密 SQLite 与 msg_id 去重（已落地）
+│   ├── axon-core/                # L3: 引擎内核、ACL、Relay/LAN 双路径独立会话热切、加密 SQLite 与 msg_id 去重（已落地）
 │   ├── axon-svc-im/              # L4: 好友、安全码、单聊、成对群聊与回执（已落地）；文件传输（Phase 6）
 │   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁、OpenCode ACP/CLI 与 Fail-Closed 审批（已落地）
 │   └── axon-sdk-ffi/             # L5: 稳定 C ABI + cbindgen 生成 axon.h（Phase 4）
 ├── apps/
 │   ├── axon-relay/               # L6: 云中继二进制 (axon-relay，含 SQLite 持久化并已部署云端验证)
-│   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent 已落地)
-│   ├── axon-cli/                 # L6: CLI 客户端二进制 (axon，term/im/agent/device 已落地；TUI Phase 3)
+│   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent + LAN/mDNS 已落地)
+│   ├── axon-cli/                 # L6: CLI & 跨平台 ratatui 四视图 TUI 客户端二进制 (axon，已落地)
 │   ├── android/                  # L6: Kotlin + JNI 客户端（Phase 5）
 │   └── desktop/                  # L6: 桌面 GUI 客户端（Phase 6）
 ├── sdk/

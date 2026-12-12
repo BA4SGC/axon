@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use axon_core::{
-    AclPolicy, AxonNode, AxonNodeConfig, DeviceIdentity, RelayClientConfig, RelayTlsMode,
+    AclPolicy, AxonNode, AxonNodeConfig, DeviceIdentity, LanTransportConfig, RelayClientConfig,
+    RelayTlsMode,
 };
 use axon_svc_remote::{
     AgentHostConfig, AgentHostService, BackendPreference, RemoteHostConfig, RemoteHostService,
@@ -84,6 +86,22 @@ struct Args {
 
     #[arg(long, help = "Default shell executable for spawned terminal sessions")]
     shell: Option<String>,
+
+    #[arg(
+        long,
+        default_value = "0.0.0.0:0",
+        help = "LAN direct listener address (ip:port)"
+    )]
+    lan_listen: SocketAddr,
+
+    #[arg(long, help = "Disable mDNS _axon._tcp.local. advertisement")]
+    no_mdns: bool,
+
+    #[arg(
+        long,
+        help = "Relay-only mode (disable LAN direct listener and mDNS discovery)"
+    )]
+    relay_only: bool,
 }
 
 fn refuse_root_execution() -> Result<()> {
@@ -176,6 +194,13 @@ async fn main() -> Result<()> {
 
     let mut node_cfg = AxonNodeConfig::new(relay_cfg);
     node_cfg.storage_path = args.data_dir.as_ref().map(|d| d.join("axond.db"));
+    node_cfg.lan = Some(LanTransportConfig {
+        listen_addr: args.lan_listen,
+        listen_enabled: !args.relay_only,
+        relay_only: args.relay_only,
+        enable_mdns: !args.no_mdns && !args.relay_only,
+        ..Default::default()
+    });
 
     let acl = AclPolicy::new_default_deny(identity.user_id());
     let node = AxonNode::start(Arc::clone(&identity), acl, node_cfg)?;
@@ -205,6 +230,8 @@ async fn main() -> Result<()> {
     info!(
         user_id = %node.user_id(),
         device_id = %node.device_id(),
+        lan_addr = ?node.lan_local_addr(),
+        relay_only = node.is_relay_only(),
         backend = ?host_svc.backend_kind(),
         "axond started (RemoteTerminal + RemoteAgent); connecting to relay..."
     );

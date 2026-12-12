@@ -72,6 +72,15 @@ impl<T> PrioritySender<T> {
 
 impl<T> PriorityReceiver<T> {
     pub async fn recv(&mut self) -> Option<(Priority, T)> {
+        self.recv_gated(true).await
+    }
+
+    pub async fn recv_gated(&mut self, allow_p3: bool) -> Option<(Priority, T)> {
+        let max_idx = if allow_p3 {
+            Priority::COUNT
+        } else {
+            Priority::COUNT - 1
+        };
         loop {
             let notified = self.notify.notified();
             {
@@ -79,7 +88,7 @@ impl<T> PriorityReceiver<T> {
                     Ok(g) => g,
                     Err(_) => return None,
                 };
-                for (idx, q) in guard.queues.iter_mut().enumerate() {
+                for (idx, q) in guard.queues.iter_mut().take(max_idx).enumerate() {
                     if let Some(item) = q.pop_front() {
                         let prio = match idx {
                             0 => Priority::P0,
@@ -96,6 +105,13 @@ impl<T> PriorityReceiver<T> {
             }
             notified.await;
         }
+    }
+
+    pub fn has_pending_p3(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|g| !g.queues[Priority::P3.index()].is_empty())
+            .unwrap_or(false)
     }
 }
 

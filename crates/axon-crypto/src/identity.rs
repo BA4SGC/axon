@@ -42,6 +42,13 @@ pub fn derive_device_id(device_sign_pub: &[u8; 32]) -> [u8; 16] {
     id
 }
 
+pub fn derive_user_id_hash8(user_id: &[u8; 16]) -> [u8; 8] {
+    let hash = blake3::hash(user_id);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&hash.as_bytes()[..8]);
+    out
+}
+
 pub fn verify_ed25519(
     pub_key: &[u8; 32],
     message: &[u8],

@@ -1,21 +1,28 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axon_crypto::{
-    random_u32_nonzero, seal_offline_noise_x, verify_ed25519, DeviceDhKey, LocalPreKeyStore,
-    NoiseHandshake, NoiseTransport,
+    derive_user_id_hash8, random_u32_nonzero, seal_offline_noise_x, verify_ed25519, DeviceDhKey,
+    LocalPreKeyStore, NoiseHandshake, NoiseTransport,
 };
-use axon_transport::{spawn_relay_client, RelayClientConfig, RelayClientHandle, TransportEvent};
+use axon_transport::{
+    spawn_lan_transport, spawn_relay_client, ActivePathInfo, LanTransportConfig,
+    LanTransportHandle, MdnsDiscoveredPeer, PathKind, PathManager, RelayClientConfig,
+    RelayClientHandle, TransportEvent,
+};
 use axon_wire::cbor::{decode_cbor, encode_cbor};
 use axon_wire::{
     core_msg, noise_prologue, offline_noise_prologue, DeviceCert, DeviceId, DeviceRevocation,
-    EncMode, FrameFlags, HandshakeIdentity, InnerFlags, InnerPacket, MailboxAckResp,
+    EncMode, FrameFlags, GoAwayReason, HandshakeIdentity, InnerFlags, InnerPacket, MailboxAckResp,
     MailboxPullDone, MsgId, NoiseHandshakeEnvelope, NoisePatternKind, OfflineInnerEnvelope,
-    OfflineWireEnvelope, PreKeyBundle, PreKeyRecord, Priority, RouteUnicast, ServiceId, UserId,
+    OfflineWireEnvelope, PathProbe, PreKeyBundle, PreKeyRecord, Priority, RouteUnicast, ServiceId,
+    UserId,
 };
+use data_encoding::HEXLOWER;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -24,6 +31,11 @@ use crate::acl::{AclPolicy, Capability, RevocationStore};
 use crate::identity::{
     unix_now, verify_device_cert_wire, verify_revocation_wire, DeviceIdentity, PeerIdentity,
     UserIdentity,
+};
+use crate::lan_path::{
+    close_lan_connections_for_peer, run_lan_inbound_loop, try_probe_lan_peer,
+    try_send_via_active_lan, EstablishedLanSession, PendingLanInitiator, PendingLanResponder,
+    PendingPathProbe,
 };
 use crate::storage::{EncryptedStore, StoredMessageRow};
 use crate::CoreError;
@@ -46,11 +58,22 @@ pub enum NodeEvent {
     PeerAuthenticated(Box<PeerIdentity>),
     DeviceRevoked(DeviceId),
     MailboxPending(u32),
+    PathSwitched {
+        peer: DeviceId,
+        path: ActivePathInfo,
+    },
+    LanPeerDiscovered(MdnsDiscoveredPeer),
+    LanAuthRejected {
+        peer: DeviceId,
+        addr: SocketAddr,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct AxonNodeConfig {
     pub relay: RelayClientConfig,
+    pub lan: Option<LanTransportConfig>,
     pub handshake_timeout: Duration,
     pub storage_path: Option<PathBuf>,
     pub auto_pull_mailbox: bool,
@@ -61,17 +84,23 @@ impl AxonNodeConfig {
     pub fn new(relay: RelayClientConfig) -> Self {
         Self {
             relay,
+            lan: None,
             handshake_timeout: Duration::from_secs(10),
             storage_path: None,
             auto_pull_mailbox: true,
             auto_ack_mailbox: true,
         }
     }
+
+    pub fn with_lan(mut self, lan: LanTransportConfig) -> Self {
+        self.lan = Some(lan);
+        self
+    }
 }
 
-struct EstablishedSession {
-    peer: PeerIdentity,
-    transport: NoiseTransport,
+pub(crate) struct EstablishedSession {
+    pub(crate) peer: PeerIdentity,
+    pub(crate) transport: NoiseTransport,
 }
 
 struct PendingInitiator {
@@ -92,24 +121,37 @@ struct PeerPreKeyCache {
     one_time_prekeys: VecDeque<(u32, [u8; 32])>,
 }
 
-struct NodeInner {
-    identity: Arc<DeviceIdentity>,
+pub(crate) struct NodeInner {
+    pub(crate) identity: Arc<DeviceIdentity>,
+    pub(crate) local_uidh: String,
     acl: Mutex<AclPolicy>,
-    revocations: Mutex<RevocationStore>,
+    pub(crate) revocations: Mutex<RevocationStore>,
     store: Mutex<EncryptedStore>,
     local_prekeys: Mutex<LocalPreKeyStore>,
     peer_certs: Mutex<HashMap<DeviceId, ([u8; 32], DeviceCert)>>,
     peer_prekeys: Mutex<HashMap<DeviceId, PeerPreKeyCache>>,
     known_user_pubs: Mutex<HashMap<UserId, [u8; 32]>>,
-    sessions: Mutex<HashMap<DeviceId, EstablishedSession>>,
+    pub(crate) sessions: Mutex<HashMap<DeviceId, EstablishedSession>>,
     pending_init: Mutex<HashMap<DeviceId, PendingInitiator>>,
     pending_resp: Mutex<HashMap<(DeviceId, u32), PendingResponder>>,
+    pub(crate) lan: Option<LanTransportHandle>,
+    pub(crate) path_manager: Mutex<PathManager>,
+    pub(crate) trusted_lan_peers: Mutex<HashSet<DeviceId>>,
+    pub(crate) discovered_lan_peers: Mutex<HashMap<DeviceId, MdnsDiscoveredPeer>>,
+    pub(crate) lan_sessions: Mutex<HashMap<u64, EstablishedLanSession>>,
+    pub(crate) lan_conn_to_peer: Mutex<HashMap<u64, DeviceId>>,
+    pub(crate) pending_lan_init: Mutex<HashMap<u64, PendingLanInitiator>>,
+    pub(crate) pending_lan_resp: Mutex<HashMap<u64, PendingLanResponder>>,
+    pub(crate) pending_path_probes: Mutex<HashMap<u64, PendingPathProbe>>,
+    pub(crate) pending_rtt_probes: Mutex<HashMap<u64, oneshot::Sender<Instant>>>,
+    pub(crate) next_probe_id: AtomicU64,
+    pub(crate) lan_probe_cooldown: Duration,
     service_handlers: Mutex<HashMap<u8, mpsc::Sender<VerifiedIncoming>>>,
     mailbox_pull_waiters: Mutex<VecDeque<oneshot::Sender<MailboxPullDone>>>,
     mailbox_ack_waiters: Mutex<VecDeque<oneshot::Sender<MailboxAckResp>>>,
-    events_tx: broadcast::Sender<NodeEvent>,
-    relay: RelayClientHandle,
-    next_inner_seq: AtomicU64,
+    pub(crate) events_tx: broadcast::Sender<NodeEvent>,
+    pub(crate) relay: RelayClientHandle,
+    pub(crate) next_inner_seq: AtomicU64,
     auto_pull_mailbox: bool,
     auto_ack_mailbox: bool,
 }
@@ -128,16 +170,35 @@ impl AxonNode {
         let sign_seed = identity.keys.sign.secret_bytes();
         let store = EncryptedStore::open(config.storage_path.as_deref(), &sign_seed)?;
         let local_prekeys = load_or_create_local_prekeys(&store)?;
+        let local_uidh = HEXLOWER.encode(&derive_user_id_hash8(identity.user_id().as_bytes()));
 
         let (relay_handle, transport_rx) =
             spawn_relay_client(config.relay.clone(), Arc::clone(&identity) as _)?;
         let (events_tx, _) = broadcast::channel(256);
+
+        let mut path_manager = PathManager::new();
+        let mut trusted_lan_peers = HashSet::new();
+        let mut initial_static_peers = Vec::new();
+        let (lan_handle, lan_rx) = match config.lan {
+            Some(lan_cfg) => {
+                for &(peer, addr) in &lan_cfg.static_peers {
+                    path_manager.add_static_candidate(peer, addr);
+                    trusted_lan_peers.insert(peer);
+                    initial_static_peers.push(peer);
+                }
+                let (h, rx) =
+                    spawn_lan_transport(identity.device_id(), local_uidh.clone(), lan_cfg)?;
+                (Some(h), Some(rx))
+            }
+            None => (None, None),
+        };
 
         let mut known_user_pubs = HashMap::new();
         known_user_pubs.insert(identity.user_id(), identity.user_pub_key);
 
         let inner = Arc::new(NodeInner {
             identity,
+            local_uidh,
             acl: Mutex::new(acl),
             revocations: Mutex::new(RevocationStore::new()),
             store: Mutex::new(store),
@@ -148,6 +209,18 @@ impl AxonNode {
             sessions: Mutex::new(HashMap::new()),
             pending_init: Mutex::new(HashMap::new()),
             pending_resp: Mutex::new(HashMap::new()),
+            lan: lan_handle,
+            path_manager: Mutex::new(path_manager),
+            trusted_lan_peers: Mutex::new(trusted_lan_peers),
+            discovered_lan_peers: Mutex::new(HashMap::new()),
+            lan_sessions: Mutex::new(HashMap::new()),
+            lan_conn_to_peer: Mutex::new(HashMap::new()),
+            pending_lan_init: Mutex::new(HashMap::new()),
+            pending_lan_resp: Mutex::new(HashMap::new()),
+            pending_path_probes: Mutex::new(HashMap::new()),
+            pending_rtt_probes: Mutex::new(HashMap::new()),
+            next_probe_id: AtomicU64::new(1),
+            lan_probe_cooldown: Duration::from_secs(2),
             service_handlers: Mutex::new(HashMap::new()),
             mailbox_pull_waiters: Mutex::new(VecDeque::new()),
             mailbox_ack_waiters: Mutex::new(VecDeque::new()),
@@ -160,6 +233,14 @@ impl AxonNode {
 
         let loop_inner = Arc::clone(&inner);
         tokio::spawn(run_inbound_loop(loop_inner, transport_rx));
+
+        if let Some(rx) = lan_rx {
+            let lan_inner = Arc::clone(&inner);
+            tokio::spawn(run_lan_inbound_loop(lan_inner, rx));
+            for peer in initial_static_peers {
+                try_probe_lan_peer(&inner, peer, true);
+            }
+        }
 
         Ok(Self { inner })
     }
@@ -270,21 +351,236 @@ impl AxonNode {
         if let Ok(mut certs) = self.inner.peer_certs.lock() {
             certs.insert(dev_id, (user_pub_key, cert));
         }
+        if let Ok(mut trusted) = self.inner.trusted_lan_peers.lock() {
+            trusted.insert(dev_id);
+        }
         if let Some(b) = bundle {
             install_peer_prekeys(&self.inner, b);
         }
+        try_probe_lan_peer(&self.inner, dev_id, false);
         Ok(())
     }
 
-    pub fn authenticated_devices_for_user(&self, user_id: UserId) -> Vec<DeviceId> {
-        let Ok(sessions) = self.inner.sessions.lock() else {
-            return Vec::new();
+    pub fn lan_local_addr(&self) -> Option<SocketAddr> {
+        self.inner.lan.as_ref().and_then(|l| l.local_addr())
+    }
+
+    pub fn add_static_lan_peer(&self, peer: DeviceId, addr: SocketAddr) {
+        if let Ok(mut trusted) = self.inner.trusted_lan_peers.lock() {
+            trusted.insert(peer);
+        }
+        if let Ok(mut pm) = self.inner.path_manager.lock() {
+            pm.add_static_candidate(peer, addr);
+            pm.reset_probe_cooldown(peer);
+        }
+        try_probe_lan_peer(&self.inner, peer, true);
+    }
+
+    pub fn trigger_lan_probe(&self, peer: DeviceId) {
+        if let Ok(mut trusted) = self.inner.trusted_lan_peers.lock() {
+            trusted.insert(peer);
+        }
+        if let Ok(mut pm) = self.inner.path_manager.lock() {
+            pm.reset_probe_cooldown(peer);
+        }
+        try_probe_lan_peer(&self.inner, peer, true);
+    }
+
+    pub fn active_path(&self, peer: DeviceId) -> ActivePathInfo {
+        self.inner
+            .path_manager
+            .lock()
+            .map(|pm| pm.active_path(peer))
+            .unwrap_or_default()
+    }
+
+    pub fn all_active_paths(&self) -> HashMap<DeviceId, ActivePathInfo> {
+        self.inner
+            .path_manager
+            .lock()
+            .map(|pm| pm.snapshot_all())
+            .unwrap_or_default()
+    }
+
+    pub fn discovered_lan_peers(&self) -> Vec<MdnsDiscoveredPeer> {
+        self.inner
+            .discovered_lan_peers
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn is_lan_addr_blacklisted(&self, addr: SocketAddr) -> bool {
+        self.inner
+            .lan
+            .as_ref()
+            .map(|l| l.is_blacklisted(addr))
+            .unwrap_or(false)
+    }
+
+    pub fn is_relay_only(&self) -> bool {
+        self.inner
+            .lan
+            .as_ref()
+            .map(|l| l.is_relay_only())
+            .unwrap_or(true)
+    }
+
+    pub fn set_relay_only(&self, relay_only: bool) {
+        if let Some(ref lan) = self.inner.lan {
+            lan.set_relay_only(relay_only);
+        }
+        if relay_only {
+            if let Ok(mut sessions) = self.inner.lan_sessions.lock() {
+                sessions.clear();
+            }
+            if let Ok(mut map) = self.inner.lan_conn_to_peer.lock() {
+                map.clear();
+            }
+            let demoted = self
+                .inner
+                .path_manager
+                .lock()
+                .map(|mut pm| pm.demote_all_to_relay())
+                .unwrap_or_default();
+            for (peer, path) in demoted {
+                let _ = self
+                    .inner
+                    .events_tx
+                    .send(NodeEvent::PathSwitched { peer, path });
+            }
+        } else {
+            let peers: Vec<DeviceId> = self
+                .inner
+                .trusted_lan_peers
+                .lock()
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            for peer in peers {
+                if let Ok(mut pm) = self.inner.path_manager.lock() {
+                    pm.reset_probe_cooldown(peer);
+                }
+                try_probe_lan_peer(&self.inner, peer, true);
+            }
+        }
+    }
+
+    pub fn close_lan_connection_for_peer(&self, peer: DeviceId) {
+        close_lan_connections_for_peer(&self.inner, peer, GoAwayReason::NormalShutdown);
+    }
+
+    pub async fn wait_path_kind(
+        &self,
+        peer: DeviceId,
+        target_kind: PathKind,
+        timeout: Duration,
+    ) -> Result<ActivePathInfo, CoreError> {
+        let mut rx = self.subscribe_events();
+        let cur = self.active_path(peer);
+        if cur.kind == target_kind {
+            return Ok(cur);
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(CoreError::Transport(
+                    axon_transport::TransportError::Timeout,
+                ));
+            }
+            let rem = deadline.saturating_duration_since(now);
+            match tokio::time::timeout(rem, rx.recv()).await {
+                Ok(Ok(NodeEvent::PathSwitched { peer: p, path }))
+                    if p == peer && path.kind == target_kind =>
+                {
+                    return Ok(path);
+                }
+                Ok(Ok(_)) => {
+                    let check = self.active_path(peer);
+                    if check.kind == target_kind {
+                        return Ok(check);
+                    }
+                }
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    let check = self.active_path(peer);
+                    if check.kind == target_kind {
+                        return Ok(check);
+                    }
+                }
+                Ok(Err(_)) => return Err(CoreError::Shutdown),
+                Err(_) => {
+                    return Err(CoreError::Transport(
+                        axon_transport::TransportError::Timeout,
+                    ));
+                }
+            }
+        }
+    }
+
+    pub async fn ping_peer_rtt(
+        &self,
+        peer: DeviceId,
+        priority: Priority,
+        timeout: Duration,
+    ) -> Result<Duration, CoreError> {
+        let probe_id = self.inner.next_probe_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut map = self
+                .inner
+                .pending_rtt_probes
+                .lock()
+                .map_err(|_| CoreError::Shutdown)?;
+            map.insert(probe_id, tx);
+        }
+        let started = Instant::now();
+        let pkt = InnerPacket {
+            service_id: ServiceId::CoreControl,
+            msg_type: core_msg::PATH_PROBE,
+            flags: InnerFlags::EMPTY,
+            seq: self.next_seq(),
+            body: encode_cbor(&PathProbe {
+                probe_id,
+                timestamp_ms: unix_now() * 1000,
+            })?,
         };
-        sessions
-            .values()
-            .filter(|s| s.peer.user_id == user_id)
-            .map(|s| s.peer.device_id)
-            .collect()
+        if let Err(e) = self.send_inner(peer, priority, &pkt).await {
+            if let Ok(mut map) = self.inner.pending_rtt_probes.lock() {
+                map.remove(&probe_id);
+            }
+            return Err(e);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(done_at)) => Ok(done_at.saturating_duration_since(started)),
+            Ok(Err(_)) => Err(CoreError::Shutdown),
+            Err(_) => {
+                if let Ok(mut map) = self.inner.pending_rtt_probes.lock() {
+                    map.remove(&probe_id);
+                }
+                Err(CoreError::Transport(
+                    axon_transport::TransportError::Timeout,
+                ))
+            }
+        }
+    }
+
+    pub fn authenticated_devices_for_user(&self, user_id: UserId) -> Vec<DeviceId> {
+        let mut out = HashSet::new();
+        if let Ok(sessions) = self.inner.sessions.lock() {
+            for s in sessions.values() {
+                if s.peer.user_id == user_id {
+                    out.insert(s.peer.device_id);
+                }
+            }
+        }
+        if let Ok(lan_sessions) = self.inner.lan_sessions.lock() {
+            for s in lan_sessions.values() {
+                if s.peer.user_id == user_id {
+                    out.insert(s.peer.device_id);
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     pub fn store_kv(&self, namespace: &str, key: &str, plaintext: &[u8]) -> Result<(), CoreError> {
@@ -377,84 +673,33 @@ impl AxonNode {
         peer_device_id: DeviceId,
         timeout: Duration,
     ) -> Result<(), CoreError> {
-        {
-            let sessions = self
-                .inner
-                .sessions
-                .lock()
-                .map_err(|_| CoreError::Shutdown)?;
-            if let Some(sess) = sessions.get(&peer_device_id) {
-                if !sess.transport.needs_rekey() {
-                    return Ok(());
-                }
-            }
+        if let Ok(mut trusted) = self.inner.trusted_lan_peers.lock() {
+            trusted.insert(peer_device_id);
         }
 
-        let (wait_tx, wait_rx) = oneshot::channel();
-        let maybe_msg1: Option<(u32, Vec<u8>)> = {
-            let mut pending = self
-                .inner
-                .pending_init
-                .lock()
-                .map_err(|_| CoreError::Shutdown)?;
-            if let Some(existing) = pending.get_mut(&peer_device_id) {
-                existing.waiters.push(wait_tx);
-                None
+        let lan_ready = {
+            let active = self.active_path(peer_device_id);
+            if active.kind == PathKind::LanDirect {
+                if let Some(cid) = active.lan_conn_id {
+                    self.inner
+                        .lan_sessions
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&cid).map(|s| !s.transport.needs_rekey()))
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
             } else {
-                let epoch = random_u32_nonzero()?;
-                let prologue = noise_prologue(epoch, self.device_id(), peer_device_id);
-                let mut hs =
-                    NoiseHandshake::new_xx_initiator(&self.inner.identity.keys.dh, &prologue)?;
-
-                let msg1 = hs.write_message(&[])?;
-                pending.insert(
-                    peer_device_id,
-                    PendingInitiator {
-                        epoch,
-                        pattern: NoisePatternKind::Xx,
-                        handshake: hs,
-                        waiters: vec![wait_tx],
-                    },
-                );
-                Some((epoch, msg1))
+                false
             }
         };
-
-        if let Some((epoch, msg1)) = maybe_msg1 {
-            let env = NoiseHandshakeEnvelope {
-                pattern: NoisePatternKind::Xx,
-                step: 1,
-                message: msg1,
-            };
-            let route = RouteUnicast {
-                source_device_id: self.device_id(),
-                target_device_id: peer_device_id,
-                msg_id: new_msg_id(),
-                ttl_sec: 0,
-                enc_mode: EncMode::NoiseHandshake,
-                session_epoch: epoch,
-                nonce: 0,
-                ciphertext: env.encode()?,
-            };
-            self.inner
-                .relay
-                .send_unicast(Priority::P0, FrameFlags::EMPTY, &route)?;
+        if lan_ready {
+            return Ok(());
         }
 
-        match tokio::time::timeout(timeout, wait_rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(reason))) => Err(CoreError::HandshakeFailed {
-                peer: peer_device_id,
-                reason,
-            }),
-            Ok(Err(_)) => Err(CoreError::Shutdown),
-            Err(_) => {
-                if let Ok(mut pending) = self.inner.pending_init.lock() {
-                    pending.remove(&peer_device_id);
-                }
-                Err(CoreError::HandshakeTimeout(peer_device_id))
-            }
-        }
+        try_probe_lan_peer(&self.inner, peer_device_id, false);
+        ensure_relay_session_inner(&self.inner, peer_device_id, timeout).await
     }
 
     pub async fn send_inner(
@@ -474,35 +719,10 @@ impl AxonNode {
         priority: Priority,
         packet: &InnerPacket,
     ) -> Result<(u32, u64), CoreError> {
-        let plaintext = packet.encode();
-        let (epoch, nonce, ciphertext) = {
-            let mut sessions = self
-                .inner
-                .sessions
-                .lock()
-                .map_err(|_| CoreError::Shutdown)?;
-            let sess = sessions
-                .get_mut(&peer_device_id)
-                .ok_or(CoreError::HandshakeTimeout(peer_device_id))?;
-            let epoch = sess.transport.session_epoch();
-            let (nonce, ct) = sess.transport.encrypt(&plaintext)?;
-            (epoch, nonce, ct)
-        };
-
-        let route = RouteUnicast {
-            source_device_id: self.device_id(),
-            target_device_id: peer_device_id,
-            msg_id: new_msg_id(),
-            ttl_sec: 0,
-            enc_mode: EncMode::NoiseTransport,
-            session_epoch: epoch,
-            nonce,
-            ciphertext,
-        };
-        self.inner
-            .relay
-            .send_unicast(priority, FrameFlags::EMPTY, &route)?;
-        Ok((epoch, nonce))
+        if let Some(res) = try_send_via_active_lan(&self.inner, peer_device_id, priority, packet) {
+            return res;
+        }
+        send_via_relay_existing_session(&self.inner, peer_device_id, priority, packet)
     }
 
     pub fn send_inner_offline_sealed(
@@ -513,6 +733,11 @@ impl AxonNode {
         ttl_sec: u32,
         packet: &InnerPacket,
     ) -> Result<u32, CoreError> {
+        if let Some(Ok(_)) =
+            try_send_via_active_lan(&self.inner, target_device_id, priority, packet)
+        {
+            return Ok(0);
+        }
         let (prekey_id, recipient_pub) = select_peer_prekey(&self.inner, target_device_id)?;
         let prologue =
             offline_noise_prologue(self.device_id(), target_device_id, msg_id, prekey_id);
@@ -667,7 +892,119 @@ impl AxonNode {
 
     pub fn shutdown(&self) {
         self.inner.relay.shutdown();
+        if let Some(ref lan) = self.inner.lan {
+            lan.shutdown();
+        }
     }
+}
+
+pub(crate) async fn ensure_relay_session_inner(
+    inner: &Arc<NodeInner>,
+    peer_device_id: DeviceId,
+    timeout: Duration,
+) -> Result<(), CoreError> {
+    {
+        let sessions = inner.sessions.lock().map_err(|_| CoreError::Shutdown)?;
+        if let Some(sess) = sessions.get(&peer_device_id) {
+            if !sess.transport.needs_rekey() {
+                return Ok(());
+            }
+        }
+    }
+
+    let (wait_tx, wait_rx) = oneshot::channel();
+    let maybe_msg1: Option<(u32, Vec<u8>)> = {
+        let mut pending = inner.pending_init.lock().map_err(|_| CoreError::Shutdown)?;
+        if let Some(existing) = pending.get_mut(&peer_device_id) {
+            existing.waiters.push(wait_tx);
+            None
+        } else {
+            let epoch = random_u32_nonzero()?;
+            let prologue = noise_prologue(epoch, inner.identity.device_id(), peer_device_id);
+            let mut hs = NoiseHandshake::new_xx_initiator(&inner.identity.keys.dh, &prologue)?;
+
+            let msg1 = hs.write_message(&[])?;
+            pending.insert(
+                peer_device_id,
+                PendingInitiator {
+                    epoch,
+                    pattern: NoisePatternKind::Xx,
+                    handshake: hs,
+                    waiters: vec![wait_tx],
+                },
+            );
+            Some((epoch, msg1))
+        }
+    };
+
+    if let Some((epoch, msg1)) = maybe_msg1 {
+        let env = NoiseHandshakeEnvelope {
+            pattern: NoisePatternKind::Xx,
+            step: 1,
+            message: msg1,
+        };
+        let route = RouteUnicast {
+            source_device_id: inner.identity.device_id(),
+            target_device_id: peer_device_id,
+            msg_id: new_msg_id(),
+            ttl_sec: 0,
+            enc_mode: EncMode::NoiseHandshake,
+            session_epoch: epoch,
+            nonce: 0,
+            ciphertext: env.encode()?,
+        };
+        inner
+            .relay
+            .send_unicast(Priority::P0, FrameFlags::EMPTY, &route)?;
+    }
+
+    match tokio::time::timeout(timeout, wait_rx).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(reason))) => Err(CoreError::HandshakeFailed {
+            peer: peer_device_id,
+            reason,
+        }),
+        Ok(Err(_)) => Err(CoreError::Shutdown),
+        Err(_) => {
+            if let Ok(mut pending) = inner.pending_init.lock() {
+                pending.remove(&peer_device_id);
+            }
+            Err(CoreError::HandshakeTimeout(peer_device_id))
+        }
+    }
+}
+
+fn send_via_relay_existing_session(
+    inner: &Arc<NodeInner>,
+    peer_device_id: DeviceId,
+    priority: Priority,
+    packet: &InnerPacket,
+) -> Result<(u32, u64), CoreError> {
+    let plaintext = packet.encode();
+    let (epoch, nonce, ciphertext) = {
+        let mut sessions = inner.sessions.lock().map_err(|_| CoreError::Shutdown)?;
+        let sess = sessions
+            .get_mut(&peer_device_id)
+            .ok_or(CoreError::HandshakeTimeout(peer_device_id))?;
+        let epoch = sess.transport.session_epoch();
+        let (nonce, ct) = sess.transport.encrypt(&plaintext)?;
+        (epoch, nonce, ct)
+    };
+
+    let route = RouteUnicast {
+        source_device_id: inner.identity.device_id(),
+        target_device_id: peer_device_id,
+        msg_id: new_msg_id(),
+        ttl_sec: 0,
+        enc_mode: EncMode::NoiseTransport,
+        session_epoch: epoch,
+        nonce,
+        ciphertext,
+    };
+    inner
+        .relay
+        .send_unicast(priority, FrameFlags::EMPTY, &route)?;
+    Ok((epoch, nonce))
 }
 
 fn select_peer_prekey(
@@ -1132,11 +1469,7 @@ fn handle_handshake_frame(inner: &Arc<NodeInner>, route: RouteUnicast) -> Result
     }
 }
 
-fn record_authenticated_peer(
-    inner: &Arc<NodeInner>,
-    peer_ident: &PeerIdentity,
-    transport: NoiseTransport,
-) {
+pub(crate) fn record_known_peer_identity(inner: &Arc<NodeInner>, peer_ident: &PeerIdentity) {
     if let Ok(mut known) = inner.known_user_pubs.lock() {
         known.insert(peer_ident.user_id, peer_ident.user_pub_key);
     }
@@ -1146,6 +1479,17 @@ fn record_authenticated_peer(
             (peer_ident.user_pub_key, peer_ident.device_cert.clone()),
         );
     }
+    if let Ok(mut trusted) = inner.trusted_lan_peers.lock() {
+        trusted.insert(peer_ident.device_id);
+    }
+}
+
+fn record_authenticated_peer(
+    inner: &Arc<NodeInner>,
+    peer_ident: &PeerIdentity,
+    transport: NoiseTransport,
+) {
+    record_known_peer_identity(inner, peer_ident);
     if let Ok(mut sessions) = inner.sessions.lock() {
         sessions.insert(
             peer_ident.device_id,
@@ -1155,9 +1499,10 @@ fn record_authenticated_peer(
             },
         );
     }
+    try_probe_lan_peer(inner, peer_ident.device_id, false);
 }
 
-fn verify_handshake_identity(
+pub(crate) fn verify_handshake_identity(
     inner: &Arc<NodeInner>,
     payload: &[u8],
     remote_static_dh_pub: [u8; 32],
@@ -1271,7 +1616,7 @@ async fn handle_transport_frame(
     Ok(())
 }
 
-async fn dispatch_to_service(inner: &Arc<NodeInner>, incoming: VerifiedIncoming) {
+pub(crate) async fn dispatch_to_service(inner: &Arc<NodeInner>, incoming: VerifiedIncoming) {
     let handler = inner
         .service_handlers
         .lock()
@@ -1285,7 +1630,7 @@ async fn dispatch_to_service(inner: &Arc<NodeInner>, incoming: VerifiedIncoming)
     }
 }
 
-fn handle_core_control(
+pub(crate) fn handle_core_control(
     inner: &Arc<NodeInner>,
     sender_user_id: UserId,
     sender_device_id: DeviceId,
@@ -1328,6 +1673,36 @@ fn handle_core_control(
             verify_prekey_bundle(sender_device_id, &sign_pub, &bundle)?;
             install_peer_prekeys(inner, bundle);
         }
+        core_msg::PATH_PROBE => {
+            let probe: PathProbe = decode_cbor(&packet.body)?;
+            if packet.flags.contains(InnerFlags::IS_RESPONSE) {
+                if let Some(tx) = inner
+                    .pending_rtt_probes
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| m.remove(&probe.probe_id))
+                {
+                    let _ = tx.send(Instant::now());
+                }
+            } else {
+                let reply = InnerPacket {
+                    service_id: ServiceId::CoreControl,
+                    msg_type: core_msg::PATH_PROBE,
+                    flags: InnerFlags::IS_RESPONSE,
+                    seq: packet.seq,
+                    body: encode_cbor(&probe)?,
+                };
+                if try_send_via_active_lan(inner, sender_device_id, Priority::P0, &reply).is_none()
+                {
+                    let _ = send_via_relay_existing_session(
+                        inner,
+                        sender_device_id,
+                        Priority::P1,
+                        &reply,
+                    );
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -1351,6 +1726,7 @@ fn apply_verified_revocation(
     if let Ok(mut prekeys) = inner.peer_prekeys.lock() {
         prekeys.remove(&rev.revoked_device_id);
     }
+    close_lan_connections_for_peer(inner, rev.revoked_device_id, GoAwayReason::DeviceRevoked);
     info!(
         user = %rev.user_id,
         revoked_device = %rev.revoked_device_id,
@@ -1363,7 +1739,7 @@ fn apply_verified_revocation(
     Ok(())
 }
 
-fn new_msg_id() -> MsgId {
+pub(crate) fn new_msg_id() -> MsgId {
     MsgId::from_bytes(*Uuid::now_v7().as_bytes())
 }
 

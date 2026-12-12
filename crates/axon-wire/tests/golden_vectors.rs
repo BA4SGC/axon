@@ -490,11 +490,108 @@ fn golden_phase2_offline_mailbox_im_and_agent_vectors() {
     );
 }
 
+#[test]
+fn golden_phase3_lan_handshake_transport_and_path_probe_vectors() {
+    let hs = LanHandshake {
+        session_epoch: 0x0102_0304,
+        sender_device_id: DeviceId::from_bytes([0xAA; 16]),
+        pattern: NoisePatternKind::Xx,
+        step: 1,
+        message: vec![0xDE, 0xAD, 0xBE, 0xEF],
+    };
+    let hs_bytes = hs.encode().unwrap();
+    assert_eq!(hs_bytes.len(), LAN_HANDSHAKE_HEADER_LEN + 4);
+    let expected_hs_hex = concat!(
+        "01020304",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "01",
+        "01",
+        "deadbeef"
+    );
+    assert_eq!(HEXLOWER.encode(&hs_bytes), expected_hs_hex);
+    assert_eq!(LanHandshake::decode(&hs_bytes).unwrap(), hs);
+
+    let hs_frame = OuterFrame::new(
+        FrameType::LanHandshake,
+        Priority::P0,
+        FrameFlags::EMPTY,
+        0,
+        hs_bytes,
+    )
+    .unwrap();
+    let wire_hs = hs_frame.encode(MAX_FRAME_PAYLOAD).unwrap();
+    assert_eq!(
+        OuterFrame::decode(&wire_hs, MAX_FRAME_PAYLOAD).unwrap(),
+        hs_frame
+    );
+
+    let tr = LanTransport {
+        session_epoch: 0xAABB_CCDD,
+        nonce: 0x0000_0000_0000_002A,
+        ciphertext: vec![0xCA, 0xFE, 0xBA, 0xBE],
+    };
+    let tr_bytes = tr.encode();
+    assert_eq!(tr_bytes.len(), LAN_TRANSPORT_HEADER_LEN + 4);
+    let expected_tr_hex = concat!("aabbccdd", "000000000000002a", "cafebabe");
+    assert_eq!(HEXLOWER.encode(&tr_bytes), expected_tr_hex);
+    assert_eq!(LanTransport::decode(&tr_bytes).unwrap(), tr);
+
+    let tr_frame = OuterFrame::new(
+        FrameType::LanTransport,
+        Priority::P1,
+        FrameFlags::EMPTY,
+        0,
+        vec![0x55; 64 * 1024],
+    )
+    .unwrap();
+    assert!(tr_frame.encode(RELAY_MAX_FRAME_PAYLOAD).is_err());
+    let wire_tr = tr_frame.encode(MAX_FRAME_PAYLOAD).unwrap();
+    assert_eq!(
+        OuterFrame::decode(&wire_tr, MAX_FRAME_PAYLOAD).unwrap(),
+        tr_frame
+    );
+
+    assert!(matches!(
+        LanHandshake::decode(&[0u8; 21]),
+        Err(WireError::Truncated {
+            expected: 22,
+            actual: 21
+        })
+    ));
+    let mut bad_step = hs.encode().unwrap();
+    bad_step[21] = 4;
+    assert_eq!(
+        LanHandshake::decode(&bad_step),
+        Err(WireError::InvalidNoiseHandshakeHeader {
+            pattern: 1,
+            step: 4
+        })
+    );
+    assert!(matches!(
+        LanTransport::decode(&[0u8; 11]),
+        Err(WireError::Truncated {
+            expected: 12,
+            actual: 11
+        })
+    ));
+
+    let probe = PathProbe {
+        probe_id: 99,
+        timestamp_ms: 1_700_000_000_123,
+    };
+    assert_eq!(
+        decode_cbor::<PathProbe>(&encode_cbor(&probe).unwrap()).unwrap(),
+        probe
+    );
+}
+
 proptest! {
     #[test]
     fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..1024)) {
         let _ = OuterFrame::decode(&data, MAX_FRAME_PAYLOAD);
         let _ = RouteUnicast::decode(&data);
+        let _ = LanHandshake::decode(&data);
+        let _ = LanTransport::decode(&data);
         let _ = NoiseHandshakeEnvelope::decode(&data);
         let _ = OfflineWireEnvelope::decode(&data);
         let _ = InnerPacket::decode(&data);

@@ -7,8 +7,8 @@ use axon_wire::{
     decode_ping_token, encode_ping_token, relay_auth_signing_bytes, relay_challenge_signing_bytes,
     DeviceCert, DeviceRevocation, FrameFlags, FrameType, GoAway, GoAwayReason, MailboxAck,
     MailboxAckResp, MailboxPull, MailboxPullDone, MsgId, OuterFrame, Priority, RelayAuth,
-    RelayAuthResp, RelayAuthStatus, RelayChallenge, RelayHello, RelayReceipt, RelayRevokeResp,
-    RouteUnicast, PROTOCOL_VERSION, RELAY_MAX_FRAME_PAYLOAD,
+    RelayAuthResp, RelayAuthStatus, RelayChallenge, RelayHello, RelayReceipt, RelayReceiptStatus,
+    RelayRevokeResp, RouteUnicast, OUTER_HEADER_LEN, PROTOCOL_VERSION, RELAY_MAX_FRAME_PAYLOAD,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
@@ -421,6 +421,7 @@ async fn connect_and_run_once(
 
     let max_frame_payload =
         (auth_resp.effective_max_frame_payload as usize).min(RELAY_MAX_FRAME_PAYLOAD);
+    let p3_rate_limit_bps = auth_resp.p3_rate_limit_bps as u64;
 
     connected.store(true, Ordering::Release);
     connected_notify.notify_waiters();
@@ -435,6 +436,7 @@ async fn connect_and_run_once(
 
     let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
     let mut ping_seq: u64 = 1;
+    let mut p3_ready_at = tokio::time::Instant::now();
 
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -456,8 +458,15 @@ async fn connect_and_run_once(
             return Ok(LoopStop::Shutdown);
         }
 
+        let now = tokio::time::Instant::now();
+        let allow_p3 = now >= p3_ready_at;
+        let wait_p3_gate = !allow_p3 && outbound_rx.has_pending_p3();
+
         tokio::select! {
             _ = shutdown_notify.notified() => {
+                continue;
+            }
+            _ = tokio::time::sleep_until(p3_ready_at), if wait_p3_gate => {
                 continue;
             }
             _ = ping_interval.tick() => {
@@ -479,11 +488,17 @@ async fn connect_and_run_once(
                     pending_ping = Some((token, tokio::time::Instant::now()));
                 }
             }
-            maybe_out = outbound_rx.recv() => {
-                let Some((_prio, frame)) = maybe_out else {
+            maybe_out = outbound_rx.recv_gated(allow_p3) => {
+                let Some((prio, frame)) = maybe_out else {
                     return Ok(LoopStop::Shutdown);
                 };
+                let wire_len = OUTER_HEADER_LEN + frame.payload.len();
                 write_outer_frame(&mut writer, &frame, max_frame_payload).await?;
+                if prio == Priority::P3 && p3_rate_limit_bps > 0 {
+                    let pacing = Duration::from_secs_f64(wire_len as f64 / p3_rate_limit_bps as f64);
+                    let base = tokio::time::Instant::now().max(p3_ready_at);
+                    p3_ready_at = base + pacing;
+                }
             }
             read_res = read_outer_frame(&mut reader, max_frame_payload) => {
                 let frame = match read_res {
@@ -518,6 +533,13 @@ async fn connect_and_run_once(
                     }
                     FrameType::RelayReceipt => {
                         let receipt: RelayReceipt = decode_cbor(&frame.payload)?;
+                        if receipt.status == RelayReceiptStatus::Busy.as_u16() {
+                            let backoff_ms = receipt.retry_after_ms.unwrap_or(150) as u64;
+                            let until = tokio::time::Instant::now() + Duration::from_millis(backoff_ms);
+                            if until > p3_ready_at {
+                                p3_ready_at = until;
+                            }
+                        }
                         let _ = event_tx.send(TransportEvent::Receipt(receipt)).await;
                     }
                     FrameType::RelayRevokeResp => {

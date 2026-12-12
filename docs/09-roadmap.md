@@ -13,8 +13,8 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 | **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 按需并行 |
 | **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
 | **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
-| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 下一阶段 |
-| **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 未开始 |
+| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | **已完成验收（本机 + 真实 mDNS + 3Mbps QoS + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 下一阶段 |
 | **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、终端、审批卡片） | 未开始 |
 | **Phase 6** | 桌面 GUI、文件传输与安全加固 | 桌面图形端、带流控断点续传文件、全面模糊测试、系统密钥库与安全审计 | 未开始 |
 
@@ -70,7 +70,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   2. 外网通过 `axon` 给家中 OpenCode 提交任务，流式收到输出；遇到敏感工具审批可交互批准/拒绝，超时自动拒绝；
   3. Agent 运行期间新挂载客户端默认只读，显式接管后 Agent 暂停且人工获得写锁。
 
-### Phase 3：局域网 mDNS 发现、混合选路与跨平台 TUI
+### Phase 3：局域网 mDNS 发现、混合选路与跨平台 TUI（已完成验收）
 - **交付物**：
   - `axon-transport` 的 `_axon._tcp.local.` mDNS 广播/发现、静态内网 IP 回退、LAN 直连 Noise 握手、Path Manager 热切换（Relay ↔ LAN）；
   - 3Mbps 模拟带宽（如 `tc netem`）下的 P0~P3 QoS 压测验证；

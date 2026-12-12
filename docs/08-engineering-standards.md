@@ -29,7 +29,7 @@ Axon 是用于长期日常生产的工程项目，开发过程会跨越大量独
 3. **`unsafe` 最小化**：除 `axon-sdk-ffi` 与必要的底层系统适配外，所有 crate 在根部启用 `#![forbid(unsafe_code)]`。允许 `unsafe` 的模块必须在 `docs/` 对应文档中完整记录安全不变量。
 4. **禁止网络路径崩溃**：正式库与 `axon-relay` 严禁对网络输入、文件 IO 或锁结果使用 `.unwrap()` / `.expect()`。库层使用 `thiserror` 定义结构化错误枚举；仅顶层二进制（`axon`、`axond`、`axon-relay`）可用 `anyhow` 补充上下文。
 5. **日志卫生**：统一使用 `tracing` 记录结构化日志。**严禁在任何日志级别输出私钥、会话密钥、邀请码明文、消息明文或终端击键内容**。
-6. **依赖克制**：新增第三方 crate 前须核对维护状态、许可证与传递依赖体积；密码学与网络底座只用业界主流且经过审计的成熟库（`tokio`、`rustls`、`snow`、`ed25519-dalek`、`x25519-dalek`、`chacha20poly1305`、`blake3`、`rusqlite`、`zeroize`）。
+6. **依赖克制**：新增第三方 crate 前须核对维护状态、许可证与传递依赖体积；密码学、网络与界面底座只用业界主流且经过审计/广泛验证的成熟库（`tokio`、`rustls`、`snow`、`ed25519-dalek`、`x25519-dalek`、`chacha20poly1305`、`blake3`、`rusqlite`、`zeroize`、`mdns-sd`、`ratatui`）。
 
 ## 3. 分层与代码规范的自动化守卫
 

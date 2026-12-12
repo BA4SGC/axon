@@ -72,7 +72,7 @@
 | `0x14` | `MAILBOX_ACK` | Phase 2 | Client → Relay | 通知中继删除已安全落盘的 `msg_id` 列表 |
 | `0x15` | `MAILBOX_PULL_DONE` | Phase 2 | Relay → Client | 标记本次 `MAILBOX_PULL` 分页结束并返回 `delivered_count` / `has_more` / `last_seq` / `remaining_count` |
 | `0x16` | `MAILBOX_ACK_RESP` | Phase 2 | Relay → Client | 离线信箱删除确认响应（`deleted_count` / `remaining_count`） |
-| `0x20` | `LAN_HANDSHAKE` | Phase 3 | LAN 双向 | 局域网直连的 Noise 握手载荷：`session_epoch(4B) \| noise_handshake_bytes(...)` |
+| `0x20` | `LAN_HANDSHAKE` | Phase 3 | LAN 双向 | 局域网直连的 Noise 握手载荷：`session_epoch(4B) \| sender_device_id(16B) \| pattern(1B) \| step(1B) \| noise_handshake_message(...)` |
 | `0x21` | `LAN_TRANSPORT` | Phase 3 | LAN 双向 | 局域网直连的 Noise 加密载荷：`session_epoch(4B) \| nonce(8B) \| ciphertext(...)` |
 | `0x7F` | `GOAWAY` | Phase 1 | 双向 | 优雅断开通知（携带原因码：重启、被吊销、限流、协议错误） |
 
@@ -316,3 +316,37 @@ Phase 1 起在 `crates/axon-wire/tests/golden_vectors.rs` 维护标准跨语言�
   - （req）：`{ 0: ask_id(b16), 1: task_id(b16), 2: selected_option_id(text), 3?: custom_text(text) }`
   - （resp / 广播关闭待办）：`{ 0: req_seq(u64), 1: ask_id(b16), 2: applied(bool), 3?: decided_by(b16), 4?: message(text) }`
 - **`0x0306 AGENT_TASK_CANCEL`**（req）：`{ 0: task_id(b16) }`；（resp）：`{ 0: req_seq(u64), 1: task_id(b16), 2: cancelled(bool) }`
+
+---
+
+## 附录 C：Phase 3 冻结协议规范（LAN 直连帧、mDNS 发现与混合选路）
+
+### C.1 局域网直连外层帧载荷布局
+
+局域网直连建立在 TCP（`TCP_NODELAY = true`）+ TLS 1.3 之上，单帧载荷上限放宽至全局硬上限 `MAX_FRAME_PAYLOAD = 262,144`（256 KiB）。外层 TLS 1.3 使用节点临时自签名证书（SAN = `"axon.lan"`）用于链路层混淆与防被动嗅探；**所有对端身份认证、证书校验与防中间人攻击均由内层端到端 Noise 握手强制保证**。
+
+1. **`LAN_HANDSHAKE (0x20)` 载荷布局（固定 22B 头 + Noise 握手消息，强制走 `P0`）**：
+   `session_epoch (u32 BE, 4B) || sender_device_id (16B) || pattern (u8: 1=XX, 2=IK) || step (u8: 1..=3) || noise_handshake_message (...)`
+   - 必须校验：`pattern` 与 `step` 合法（`XX: 1..=3`、`IK: 1..=2`）；
+   - Noise Prologue 复用附录 A.3 的固定 49B 绑定格式：`b"axon-noise-v1" || session_epoch || initiator_device_id || responder_device_id`；
+   - 握手加密载荷复用附录 A.3 的 `HandshakeIdentity`（`{ 0: user_pub_key, 1: device_cert }`），双方必须校验 `DeviceCert` 签名有效、未过期、未被吊销、`device_cert.device_dh_pub == noise_remote_static_pub` 且 `device_cert.device_id == expected_peer_device_id`；
+   - 任意校验失败必须立即发送 `GOAWAY(AUTH_FAILED)` 断开该连接，并将源 `SocketAddr` 加入临时黑名单（默认 `60s`）。
+
+2. **`LAN_TRANSPORT (0x21)` 载荷布局（固定 12B 头 + Noise 密文）**：
+   `session_epoch (u32 BE, 4B) || nonce (u64 BE, 8B) || ciphertext (...)`
+   - 仅允许在已完成 `LAN_HANDSHAKE` 并绑定经密码学验证 `peer_device_id` 的连接上收发；
+   - 解密后得到与 `ROUTE_UNICAST` 完全一致的 `InnerPacket`，且 LAN 路径与 Relay 路径各自维护独立的 `session_epoch` 与 `NoiseTransport`（独立 64-bit Nonce 序列与 RFC 6479 2048-bit 防重放窗口），确保路径切换期间双路径在途帧互不干扰。
+
+3. **LAN 链路心跳与路径切升探活**：
+   - 连接级保活直接复用外层 `PING (0x05)` / `PONG (0x06)`（默认间隔 `5s`、超时 `3s`）；
+   - `LAN_HANDSHAKE` 完成后，发起方必须经该 LAN 连接发送端到端加密的 `CoreControl::PATH_PROBE (0x0004)`（`P0` 优先），对端经同一 LAN 连接回传 `PATH_PROBE`（`IS_RESPONSE` 置位）后，双方才将出站路径热升级为 `LanDirect` 并记录实测 RTT。
+
+### C.2 mDNS 广播与发现规范（`_axon._tcp.local.`）
+
+- **服务类型**：`_axon._tcp.local.`
+- **实例名与主机名**：`<device_id_short>` / `<device_id_short>.local.`（`DeviceID` 小写 Base32 前 8 字符，不泄露系统主机名、用户名或主机权限）
+- **TXT 记录键值对**：
+  - `v=1`：协议主版本号（仅接受 `v=1`）
+  - `did=<device_id_b32>`：26 字符小写无填充 Base32 设备 ID
+  - `uidh=<hex(blake3(user_id)[0..8])>`：16 字符小写十六进制用户 ID 截断哈希
+- **探测策略**：仅对本地信任设备集合（本人同 `uidh` 设备、已添加好友设备、显式配置的静态 LAN 目标、或正在通信的对端）执行短超时（默认 `400ms`）直连探测；陌生节点广播绝不自动发起连接。

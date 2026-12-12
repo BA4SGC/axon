@@ -12,10 +12,11 @@
 
 ## 仓库状态
 
-当前处于 **Phase 1 与 Phase 2 均已完成本机及公网云服务器全量验收（`dev` 分支）**：
+当前处于 **Phase 1、Phase 2 与 Phase 3 均已完成本机及公网云服务器全量验收（`dev` 分支）**：
 
 - **Phase 1**：7 层 Cargo Workspace、分层依赖与零注释 CI 守卫、`axon-wire`（Golden Test Vectors）、`axon-crypto`（显式 Nonce Noise + RFC 6479 防重放）、`axon-relay-core` / `axon-relay`（TLS 1.3 + `--data-dir` 持久化）、`axon-transport`、`axon-core`、`axon-svc-remote`（`tmux` 重启自动重挂 + 原生 PTY 回退）、`axond` 与 `axon` CLI。
 - **Phase 2**：`ADR-0005` 离线 `Noise_X` + 签名预密钥（`SPK`/`OTPK`）端到端封装定稿、云中继 SQLite 持久化离线密文信箱（`MAILBOX_PULL`/`MAILBOX_ACK`）、客户端 `ChaCha20-Poly1305` 列级加密 SQLite 与 `msg_id` 幂等去重、`axon-svc-im`（好友安全码、TOFU 防公钥篡改、单聊、成对加密群聊、回执）、`axon-svc-remote` 的 OpenCode v2.5.1（ACP JSON-RPC + CLI JSON）Agent 集成、超时默认拒绝（Fail-Closed）结构化工具审批与人工接管抢占联动。
+- **Phase 3**：`LAN_HANDSHAKE (0x20)` / `LAN_TRANSPORT (0x21)` 线协议与测试向量、`_axon._tcp.local.` mDNS 广播与发现、静态内网 IP 回退、`--relay-only` 一键仅中继切换、双路径独立 `session_epoch` 与确定性 Tie-Breaker 热切换（Relay ↔ LAN Direct 无缝切升/降级、伪造 `DeviceID` 握手拒绝并拉黑 60s）、客户端 P3 令牌整形 + `BUSY` 退避（3Mbps 饱和压测下 P1 中位延迟保持顺畅交互），以及跨平台 `ratatui` + `crossterm` 四视图 TUI（`Chat` / `Terminal` / `Agent` / `Approvals`）。
 
 ### 快速构建与验证
 
@@ -55,6 +56,15 @@ cargo run --bin axon -- im send \
   --identity ./runtime/client.toml --db ./runtime/client.db --relay 127.0.0.1:7443 \
   --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> \
   --contact ./runtime/peer.contact.toml --text "hello offline"
+
+cargo run --bin axon -- lan discover \
+  --identity ./runtime/client.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex>
+
+cargo run --bin axon -- tui \
+  --identity ./runtime/client.toml --db ./runtime/client.db --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> \
+  --host <HOST_DEVICE_ID> --contact ./runtime/peer.contact.toml
 ```
 
 ## 文档导航
