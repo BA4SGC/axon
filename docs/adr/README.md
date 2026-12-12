@@ -16,7 +16,7 @@
 | [ADR-0002](0002-dumb-relay-and-hybrid-transport.md) | 哑云中继 + 局域网 mDNS 优先的混合传输架构 | Accepted | 2026-12-12 |
 | [ADR-0003](0003-multi-user-identity-and-acl-isolation.md) | 多用户双层身份体系与 IM/主机控制权限严格隔离 | Accepted | 2026-12-12 |
 | [ADR-0004](0004-client-centric-layered-architecture.md) | 客户端为主的 7 层单向依赖架构与服务插件化 | Accepted | 2026-12-12 |
-| [ADR-0005](0005-e2ee-scheme.md) | 端到端加密方案（在线显式 Nonce Noise、离线待评审、群聊 v1 成对加密） | Accepted（在线/群聊）；离线待 Phase 2 评审 | 2026-12-12 |
+| [ADR-0005](0005-e2ee-scheme.md) | 端到端加密方案（在线显式 Nonce Noise、离线 Noise_X 预密钥封装、群聊 v1 成对加密） | Accepted | 2026-12-12 |
 | [ADR-0006](0006-terminal-session-backend.md) | 主机终端会话托管后端选型（tmux 优先 + 原生 PTY 回退） | Accepted | 2026-12-12 |
 
 ## ADR 模板

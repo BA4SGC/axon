@@ -77,7 +77,7 @@ trait AgentBackend {
 ### 4.1 两阶段演进与实机接口探测前置步骤
 
 1. **阶段 A（Phase 2 首发：终端/CLI 桥接）**：在受控终端会话中驱动 `opencode`，转发任务输入和增量输出。不耦合内部服务 API，最快验证“外地发任务、断网保活、随时接管”的完整闭环。
-2. **阶段 B（Phase 2.5：结构化服务接口）**：**进入 Phase 2 编码前，必须先实机探测本机 `opencode v2.5.1` 的服务模式/事件流/权限回调接口并将实测契约补充到本文档附录**，不凭臆测写死 HTTP/RPC 路径。对接后可把思考过程、工具调用、文件改动摘要与审批询问直接结构化推到移动端和桌面端。
+2. **阶段 B（结构化协议接口）**：已完成对本机 `opencode v2.5.1` 的实机接口探测（详见本文档附录 A），优先对接 `opencode acp`（JSON-RPC 2.0 双向流式与 `session/request_permission` 结构化权限回调），并保留 `opencode run --format json` CLI 流式接口作为轻量回退。对接后可把思考过程、工具调用、文件改动摘要与审批询问直接结构化推到移动端和桌面端。
 
 ### 4.2 结构化审批交互（带选项的提问）
 
@@ -93,3 +93,35 @@ trait AgentBackend {
 1. **非 root 运行**：`axond` 以普通用户运行（Linux 下采用 `systemd --user`）。
 2. **工作区限制与审计**：配置文件支持限制 Agent 可访问的工作目录白名单；所有会话创建、接管、任务下发与审批决策写入本地只追加审计日志。
 3. **永久保留 SSH 备用通道**：`axond` 不触碰系统 `sshd` 配置与反向 SSH 隧道。自研通道故障时，随时可通过 Phase 0 建立的 SSH 通道登录排障、重启守护进程或直接 `tmux attach`。
+
+---
+
+## 附录 A：本机 `opencode v2.5.1` 实机接口探测记录与桥接契约
+
+于 2026-12-12 对本机 `/home/wanghao/.opencode/bin/opencode`（`opencode v2.5.1`）执行只读实机探测，确认其原生提供三种对接面：
+
+### A.1 探测结果
+
+1. **ACP 双向结构化协议（`opencode acp`）——首选结构化接口**
+   - 通信方式：子进程 `stdin` / `stdout` 上的换行分隔 **JSON-RPC 2.0**（Agent Client Protocol v1）。
+   - 实机 `initialize` 握手返回确认：
+     - `protocolVersion: 1`
+     - `agentInfo: { name: "OpenCode", version: "2.5.1" }`
+     - `agentCapabilities`: `loadSession: true`、`promptCapabilities: { embeddedContext: true, image: true }`、`sessionCapabilities: { list, resume, fork, close, delete, additionalDirectories }`、`_meta.steering.supported: true`。
+   - 核心交互原语：
+     - Client → Agent：`initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`；
+     - Agent → Client 通知：`session/update`（流式输出 `agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`）；
+     - Agent → Client 权限请求：`session/request_permission`（携带 `options[]`，映射为 Axon 的 `AGENT_PROMPT_ASK`，并在收到 `AGENT_PROMPT_REPLY` 或超时后回填 `{ outcome: { outcome: "selected", optionId } }` / `{ outcome: { outcome: "cancelled" } }`）。
+2. **CLI 流式接口（`opencode run --format json`）——轻量化回退接口**
+   - 命令形态：`opencode run --format json [--thinking] [--session <id>] [--model <provider/model>] [--agent <name>] [--standalone] <prompt>`。
+   - 逐行输出 JSON 事件流，无需管理本地 HTTP 认证令牌；适用于单次任务与无交互流式执行。
+3. **本地后台 HTTP/OpenAPI v2 服务（`opencode serve` / `opencode service`）**
+   - 实测本机后台服务运行于本地环回地址（`/api/v2/*` 默认强制鉴权，返回 `UnauthorizedError`），需由 `opencode` CLI 托管鉴权令牌，因此 `axond` 优先通过 `opencode acp` 与 `opencode run --format json` 接入，不硬编码私有 HTTP 凭据路径。
+
+### A.2 `axon-svc-remote` 的 `AgentBackend` 落地策略
+
+- 抽象 `AgentBackend` trait，内置三类实现：
+  1. `OpenCodeAcpBackend`：直接拉起 `opencode acp`，完整支持流式增量事件、工具状态、`session/request_permission` → `AGENT_PROMPT_ASK` / `AGENT_PROMPT_REPLY` 超时自动拒绝（Fail-Closed）与 `session/cancel`。
+  2. `OpenCodeCliBackend`：拉起 `opencode run --format json` 消费 JSON 行输出，支持取消子进程与工作区白名单校验。
+  3. `ScriptedAgentBackend`（测试与离线验证用）：确定性触发流式输出、高风险工具审批询问与取消信号，用于自动化 E2E 回归验证 Fail-Closed 超时、跨用户审批拒绝与人工接管抢占。
+- **与终端写锁仲裁联动**：提交任务若绑定 `session_id`，`RemoteHostService` 自动将该终端会话置为 `AgentActive`（新挂载端强制只读）；当高可信人类客户端触发 `TERM_MODE_CHANGE(RequestControl / ForceTakeover)` 时，`axond` 自动向关联 Agent 任务下发取消/暂停信号并推送 `PausedByTakeover` 事件，确保 AI 与人工永不冲突写入。
