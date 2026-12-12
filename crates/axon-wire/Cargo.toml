@@ -1,0 +1,15 @@
+[package]
+name = "axon-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "L0 pure deterministic wire protocol codec for Axon (zero IO, zero crypto)"
+
+[dependencies]
+data-encoding.workspace = true
+minicbor.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

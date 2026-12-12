@@ -12,7 +12,42 @@
 
 ## 仓库状态
 
-当前处于 **设计文档基线阶段（Phase -1 / Design Review）**。正式编码前，所有架构、协议、安全与接口契约均以 `docs/` 为单一事实来源。
+当前处于 **Phase 1 已完成本机闭环与全量自动化 E2E 验收（`dev` 分支）**：已完成 7 层 Workspace 与分层守卫 CI、`axon-wire`（Golden Test Vectors）、`axon-crypto`（显式 Nonce Noise + RFC 6479 防重放）、`axon-relay-core` / `axon-relay`、`axon-transport`、`axon-core`、`axon-svc-remote`、`axond` 与 `axon` CLI，本机 40 项单元/向量/E2E 集成测试全绿。
+
+### 快速构建与验证
+
+```bash
+# 格式化、Clippy（零警告）与 7 层依赖白名单检查
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+./scripts/check-layering.sh
+
+# 构建 axon-relay、axond、axon 并运行全量单元与端到端集成测试
+cargo build --workspace --bins
+cargo test --workspace
+```
+
+### 本机三端实跑示例
+
+```bash
+# 1. 初始化用户主密钥并签发主机与客户端设备证书（0600 权限）
+cargo run --bin axon -- init-user --out ./runtime/user.toml
+cargo run --bin axon -- provision-device --user-key ./runtime/user.toml --role host --cert-seq 1 --out ./runtime/host.toml
+cargo run --bin axon -- provision-device --user-key ./runtime/user.toml --role client --cert-seq 2 --out ./runtime/client.toml
+
+# 2. 启动云中继（打印 relay_pub_key_hex 与 tls_spki_sha256_hex）
+cargo run --bin axon-relay -- --listen 127.0.0.1:7443 --invite AXON-DEV-001
+
+# 3. 启动主机守护进程（普通用户运行，禁止 root；默认优先 tmux，未安装自动回退原生 PTY）
+cargo run --bin axond -- \
+  --identity ./runtime/host.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> --invite AXON-DEV-001
+
+# 4. 打开交互式加密远程终端（Ctrl+] 脱离保活，Ctrl+\ 接管写锁）
+cargo run --bin axon -- term new \
+  --identity ./runtime/client.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> --host <HOST_DEVICE_ID>
+```
 
 ## 文档导航
 

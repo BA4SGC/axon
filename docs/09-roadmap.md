@@ -11,7 +11,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 |---|---|---|---|
 | **Phase -1** | 架构设计与契约冻结 | 完成全套设计文档、ADR、工程规范，关联 GitHub，拍板剩余待确认项 | **已完成** |
 | **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 按需并行 |
-| **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **进行中** |
+| **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **本机闭环完成（待云服务器实机联调）** |
 | **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | 未开始 |
 | **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 未开始 |
 | **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 未开始 |

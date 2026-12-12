@@ -1,0 +1,21 @@
+[package]
+name = "axond"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "L6 host daemon for Axon (non-root, local default-deny ACL, tmux/PTY persistent terminal host)"
+
+[[bin]]
+name = "axond"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axon-core.workspace = true
+axon-svc-remote.workspace = true
+clap.workspace = true
+data-encoding.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

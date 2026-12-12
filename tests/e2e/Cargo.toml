@@ -1,0 +1,25 @@
+[package]
+name = "axon-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Phase 1+ automated end-to-end integration test suite (spawns axon-relay + axond + multiple axon clients)"
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+axon-core.workspace = true
+axon-crypto.workspace = true
+axon-relay = { path = "../../apps/axon-relay" }
+axon-relay-core.workspace = true
+axon-svc-remote.workspace = true
+axon-transport.workspace = true
+axon-wire.workspace = true
+data-encoding.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+uuid.workspace = true
