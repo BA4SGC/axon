@@ -67,7 +67,7 @@
 | 编号 | 事项 | 确认结果 | 备注 |
 |---|---|---|---|
 | **O-1** | 正式项目名称与命名空间 | **`Axon`**（仓库 `/home/wanghao/work/axon`、crate `axon-*`、二进制 `axon`/`axond`/`axon-relay`、C 前缀 `axon_`/`AXON_`、mDNS `_axon._tcp.local.`、帧魔数 `0x4158 "AX"`） | 2026-12-12 负责人确认 |
-| **O-5** | 代码托管平台 | **GitHub** | 2026-12-12 负责人确认；Phase 1 随代码建 GitHub Actions CI |
+| **O-5** | 代码托管与分支策略 | **GitHub**（`main` 正式稳定分支 + `dev` 主开发分支） | 2026-12-12 负责人确认；Phase 1 随代码建 GitHub Actions CI |
 
 ### 待负责人确认（Open Decisions，进入 Phase 1 编码前拍板）
 
