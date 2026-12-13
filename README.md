@@ -12,7 +12,7 @@
 
 ## 仓库状态
 
-当前处于 **Phase 1 ~ Phase 4 已全量验收，Phase 5（Android 客户端与移动网络适配）主体完成并通过真机内网闭环验收（`dev` 分支，待下一轮真机 5G 外网复测后合入 `main`）**：
+当前处于 **Phase 1 ~ Phase 5 均已完成本机、公网云服务器与真机全量验收（`dev` 分支待合入 `main`）**：
 
 - **Phase 1**：7 层 Cargo Workspace、分层依赖与零注释 CI 守卫、`axon-wire`（Golden Test Vectors）、`axon-crypto`（显式 Nonce Noise + RFC 6479 防重放）、`axon-relay-core` / `axon-relay`（TLS 1.3 + `--data-dir` 持久化）、`axon-transport`、`axon-core`、`axon-svc-remote`（`tmux` 重启自动重挂 + 原生 PTY 回退）、`axond` 与 `axon` CLI。
 - **Phase 2**：`ADR-0005` 离线 `Noise_X` + 签名预密钥（`SPK`/`OTPK`）端到端封装定稿、云中继 SQLite 持久化离线密文信箱（`MAILBOX_PULL`/`MAILBOX_ACK`）、客户端 `ChaCha20-Poly1305` 列级加密 SQLite 与 `msg_id` 幂等去重、`axon-svc-im`（好友安全码、TOFU 防公钥篡改、单聊、成对加密群聊、回执）、`axon-svc-remote` 的 OpenCode v2.5.1（ACP JSON-RPC + CLI JSON，支持动态模型探测、工作目录列表与默认 `glm-5.3-flash` 快速响应）Agent 集成、超时默认拒绝（Fail-Closed）结构化工具审批与人工接管抢占联动。

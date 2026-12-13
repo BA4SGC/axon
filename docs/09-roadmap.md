@@ -15,7 +15,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 | **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
 | **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | **已完成验收（本机 + 真实 mDNS + 3Mbps QoS + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
 | **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | **已完成验收（本机 + ASan/LSan 零泄漏 + C/Python + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
-| **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、多主机终端、AI Agent 模型/目录与审批卡片） | **主体完成（Termux 二进制 + 原生 Android APK + 真机内网闭环验收通过；Wi-Fi ↔ 5G 帧流可取消安全/会话自愈/网络回调修复已合入 `dev`，待下一轮外网复测）** |
+| **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、多主机终端、AI Agent 模型/目录与审批卡片） | **已完成验收（Termux 二进制 + 原生 Android APK + 真机内网/5G 公网中继跨主机远程终端、OpenCode AI 与多用户 E2EE 好友消息闭环实测全绿，`dev` 分支待合入 `main`）** |
 | **Phase 6** | 桌面 GUI、文件传输与安全加固 | 桌面图形端、带流控断点续传文件、全面模糊测试、系统密钥库与安全审计 | 未开始 |
 
 ---
@@ -90,14 +90,14 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   2. ASan / LSan 检测零内存泄漏、零越界；空指针与非法参数安全返回错误码；
   3. CI 自动校验 `axon.h` 与代码一致。
 
-### Phase 5：Android 客户端（主体完成，内网真机验收通过，待外网 5G 复测）
+### Phase 5：Android 客户端（已完成验收）
 - **交付物**：
   - 里程碑 5a：交叉编译 `axon`（`scripts/build-android-termux.sh`，`aarch64-linux-android`）用于 Android Termux 命令行验证；
   - 里程碑 5b：L5 `axon-android-jni`（`libaxon_android.so`）+ 原生 Kotlin / Jetpack Compose Android App（`apps/android`，`scripts/build-android-apk.sh`），包含 Android Keystore AES-256-GCM 密钥保险库、`AxonForegroundService` + `BootCompletedReceiver` 自动保活与息屏降频、QQ 风格四栏界面（消息/单聊/群聊、多主机与 mDNS 发现 + VT100 终端 + IME 自适应视口、按主机持久化的 OpenCode AI 聊天与模型/工作目录点选及结构化审批卡片、我的与安全设置）；
   - 端到端移动网络验收测试 `tests/e2e/tests/phase5_mobile_e2e.rs`（Wi-Fi ↔ 5G 快切恢复、被杀后离线信箱零丢包补齐、主机重启后中继会话自动自愈）与 Android JVM 单元测试。
 - **验收标准**：
   - 真机局域网直连（Ubuntu `axond` + ARM64 RK3566 `axond`）、多主机切换、远程终端只读/接管、OpenCode `glm-5.3-flash` 模型与工作目录选择、ACL 默认拒绝与离线信箱已实机通过；
-  - Wi-Fi ↔ 5G 切换后 5 秒内恢复会话（已定位并修复 `OuterFrameReader` 非取消安全、Android `onLost` 后吞掉 `onAvailable` 与陈旧中继会话自愈问题，待下一轮真机 5G 复测收口）；
+  - Wi-Fi ↔ 5G 切换后 5 秒内平滑切换至公网云中继并恢复 Ubuntu 与 RK3566 远程终端/控制会话，且跨端多用户 E2EE 好友消息实机收发验收通过；
   - 前台服务开启时稳定收到消息与审批提醒；App 被杀后重启可完整拉取离线信箱。
 
 ### Phase 6：桌面 GUI、文件传输完善与安全加固
