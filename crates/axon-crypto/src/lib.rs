@@ -9,8 +9,8 @@ pub mod storage_cipher;
 
 pub use error::CryptoError;
 pub use identity::{
-    compute_safety_code, derive_device_id, derive_user_id, random_bytes, random_u32_nonzero,
-    verify_ed25519, DeviceDhKey, DeviceKeyPair, DeviceSignKey, UserRootKey,
+    compute_safety_code, derive_device_id, derive_user_id, derive_user_id_hash8, random_bytes,
+    random_u32_nonzero, verify_ed25519, DeviceDhKey, DeviceKeyPair, DeviceSignKey, UserRootKey,
 };
 pub use noise::{NoiseHandshake, NoiseTransport, NOISE_IK_PARAMS, NOISE_XX_PARAMS};
 pub use offline::{

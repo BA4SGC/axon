@@ -25,6 +25,7 @@ INTERNAL_WHITELIST = {
     "axon-svc-im": {"axon-wire", "axon-crypto", "axon-core"},
     "axon-svc-remote": {"axon-wire", "axon-crypto", "axon-core"},
     "axon-sdk-ffi": {"axon-wire", "axon-core", "axon-svc-im", "axon-svc-remote"},
+    "axon-android-jni": {"axon-sdk-ffi"},
     "axond": {"axon-core", "axon-svc-im", "axon-svc-remote"},
     "axon-cli": {"axon-core", "axon-svc-im", "axon-svc-remote"},
     "axon-relay": {"axon-wire", "axon-relay-core"},

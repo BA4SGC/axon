@@ -180,6 +180,21 @@ impl ImService {
         Ok(out)
     }
 
+    pub fn list_messages_with_conversation(
+        &self,
+        conversation_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, ChatMessage)>, ImError> {
+        let rows = self.node.list_chat_messages(conversation_id, limit)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (_mid, cid, _ts, raw) in rows {
+            if let Ok(msg) = decode_cbor::<ChatMessage>(&raw) {
+                out.push((cid, msg));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn send_friend_request(
         &self,
         target_device: DeviceId,
@@ -280,6 +295,7 @@ impl ImService {
             .store_chat_message(msg_id, &conv_id, sent_at_ms, &body)?;
 
         let mut sent_count = 0usize;
+        let mut last_err = None;
         for (idx, dev) in devices.into_iter().enumerate() {
             let route_msg_id = if idx == 0 { msg_id } else { new_msg_id() };
             let pkt = InnerPacket {
@@ -289,14 +305,26 @@ impl ImService {
                 seq: self.node.next_seq(),
                 body: body.clone(),
             };
-            self.node.send_inner_offline_sealed(
+            match self.node.send_inner_offline_sealed(
                 dev,
                 Priority::P2,
                 route_msg_id,
                 OFFLINE_TTL_SECS,
                 &pkt,
-            )?;
-            sent_count += 1;
+            ) {
+                Ok(_) => {
+                    sent_count += 1;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+        if sent_count == 0 {
+            if let Some(err) = last_err {
+                return Err(err.into());
+            }
+            return Err(ImError::NoPeerDevices(friend_user_id));
         }
         let _ = self.events_tx.send(ImEvent::DeliveryQueued {
             msg_id,

@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use axon_wire::{Priority, WireError};
 use thiserror::Error;
 
@@ -23,6 +25,15 @@ pub enum TransportError {
 
     #[error("outbound priority queue full for {0:?}")]
     QueueFull(Priority),
+
+    #[error("LAN transport error: {0}")]
+    Lan(String),
+
+    #[error("LAN endpoint temporarily blacklisted: {0}")]
+    Blacklisted(SocketAddr),
+
+    #[error("LAN disabled in relay-only mode")]
+    RelayOnlyMode,
 
     #[error("transport channel closed")]
     Closed,

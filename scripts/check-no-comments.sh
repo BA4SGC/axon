@@ -7,8 +7,76 @@ import sys
 import tokenize
 import io
 
-ROOTS = ["crates", "apps", "tests", "scripts", ".github"]
+ROOTS = ["crates", "apps", "tests", "scripts", "sdk", ".github"]
 EXTRA_FILES = ["Cargo.toml", "rust-toolchain.toml"]
+
+def scan_c_like(path, text):
+    violations = []
+    n = len(text)
+    i = 0
+    line = 1
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            violations.append((path, line, "C line comment"))
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            violations.append((path, line, "C block comment"))
+            i += 2
+            while i < n:
+                if text[i] == "\n":
+                    line += 1
+                    i += 1
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == '"':
+            if text.startswith('"""', i):
+                i += 3
+                while i < n:
+                    if text.startswith('"""', i):
+                        i += 3
+                        break
+                    if text[i] == "\n":
+                        line += 1
+                    i += 1
+                continue
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == "'":
+                    i += 1
+                    break
+                if text[i] == "\n":
+                    line += 1
+                i += 1
+            continue
+        i += 1
+    return violations
 
 def scan_rust(path, text):
     violations = []
@@ -170,6 +238,20 @@ def scan_python(path, text):
         pass
     return violations
 
+def scan_xml(path, text):
+    violations = []
+    idx = 0
+    while True:
+        pos = text.find("<!--", idx)
+        if pos == -1:
+            break
+        ln = text.count("\n", 0, pos) + 1
+        violations.append((path, ln, "xml comment"))
+        idx = pos + 4
+    return violations
+
+SKIP_DIRS = {".gradle", "build", "target", "jniLibs", ".kotlin"}
+
 files = []
 for f in EXTRA_FILES:
     if os.path.isfile(f):
@@ -177,21 +259,30 @@ for f in EXTRA_FILES:
 for root in ROOTS:
     if not os.path.isdir(root):
         continue
-    for dirpath, _, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in sorted(filenames):
+            if name in ("local.properties",):
+                continue
             files.append(os.path.join(dirpath, name))
 
 all_violations = []
 for path in sorted(files):
+    if path.endswith((".so", ".a", ".apk", ".jar", ".png", ".webp")):
+        continue
     with open(path, "r", encoding="utf-8") as fh:
         content = fh.read()
     if path.endswith(".rs"):
         all_violations.extend(scan_rust(path, content))
+    elif path.endswith((".c", ".h", ".cc", ".cpp", ".hpp", ".kt", ".kts", ".java")):
+        all_violations.extend(scan_c_like(path, content))
+    elif path.endswith(".xml"):
+        all_violations.extend(scan_xml(path, content))
     elif path.endswith(".sh"):
         all_violations.extend(scan_hash_lines(path, content, allow_shebang=True))
     elif path.endswith(".py"):
         all_violations.extend(scan_python(path, content))
-    elif path.endswith((".toml", ".yml", ".yaml")):
+    elif path.endswith((".toml", ".yml", ".yaml", ".properties", ".pro")):
         all_violations.extend(scan_hash_lines(path, content, allow_shebang=False))
 
 if all_violations:

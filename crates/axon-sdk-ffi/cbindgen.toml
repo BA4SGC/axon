@@ -1,0 +1,66 @@
+language = "C"
+include_guard = "AXON_SDK_H"
+cpp_compat = true
+usize_is_size_t = true
+autogen_warning = ""
+documentation = false
+style = "type"
+sys_includes = ["stddef.h", "stdint.h"]
+no_includes = true
+
+[parse]
+parse_deps = false
+
+[export]
+include = [
+    "AXON_ABI_VERSION",
+    "AXON_OK",
+    "AXON_ERR_INVALID_ARG",
+    "AXON_ERR_NULL_POINTER",
+    "AXON_ERR_ABI_MISMATCH",
+    "AXON_ERR_INVALID_STATE",
+    "AXON_ERR_NOT_CONNECTED",
+    "AXON_ERR_AUTH_FAILED",
+    "AXON_ERR_PERMISSION_DENIED",
+    "AXON_ERR_QUOTA_EXCEEDED",
+    "AXON_ERR_TIMEOUT",
+    "AXON_ERR_NOT_FOUND",
+    "AXON_ERR_PROTOCOL",
+    "AXON_ERR_CRYPTO",
+    "AXON_ERR_STORAGE",
+    "AXON_ERR_INTERNAL_PANIC",
+    "AXON_LOG_ERROR",
+    "AXON_LOG_WARN",
+    "AXON_LOG_INFO",
+    "AXON_LOG_DEBUG",
+    "AXON_EVENT_NONE",
+    "AXON_EVENT_RELAY_CONNECTED",
+    "AXON_EVENT_RELAY_DISCONNECTED",
+    "AXON_EVENT_PEER_AUTHENTICATED",
+    "AXON_EVENT_DEVICE_REVOKED",
+    "AXON_EVENT_MAILBOX_PENDING",
+    "AXON_EVENT_PATH_SWITCHED",
+    "AXON_EVENT_LAN_PEER_DISCOVERED",
+    "AXON_EVENT_LAN_AUTH_REJECTED",
+    "AXON_EVENT_IM_MESSAGE",
+    "AXON_EVENT_IM_RECEIPT",
+    "AXON_EVENT_IM_FRIEND_REQUEST",
+    "AXON_EVENT_IM_FRIEND_ACCEPTED",
+    "AXON_EVENT_IM_FRIEND_KEY_ALERT",
+    "AXON_EVENT_IM_GROUP_UPDATED",
+    "AXON_EVENT_IM_DELIVERY_QUEUED",
+    "AXON_EVENT_TERM_OUTPUT",
+    "AXON_EVENT_TERM_MODE_CHANGED",
+    "AXON_EVENT_TERM_HOST_ERROR",
+    "AXON_EVENT_AGENT_STREAM",
+    "AXON_EVENT_AGENT_PROMPT_ASK",
+    "AXON_EVENT_AGENT_PROMPT_CLOSED",
+    "axon_status_t",
+    "axon_bytes_t",
+    "axon_error_t",
+    "axon_client_config_t",
+    "axon_event_t",
+    "axon_log_cb_t",
+    "axon_event_cb_t",
+    "axon_client_t",
+]

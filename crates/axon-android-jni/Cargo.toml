@@ -1,0 +1,16 @@
+[package]
+name = "axon-android-jni"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "L5 Android JNI adapter for Axon wrapping axon-sdk-ffi into libaxon_android.so"
+
+[lib]
+name = "axon_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axon-sdk-ffi = { workspace = true }
+jni = { workspace = true }
+serde_json = { workspace = true }

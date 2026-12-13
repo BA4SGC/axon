@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod tui;
+
 use std::io::{BufRead, Read, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +11,8 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use axon_core::{
     compute_safety_code, AclPolicy, AxonNode, AxonNodeConfig, ContactCard, DeviceId,
-    DeviceIdentity, DeviceRole, GroupId, RelayClientConfig, RelayTlsMode, SessionId, TaskId,
-    UserId, UserIdentity,
+    DeviceIdentity, DeviceRole, GroupId, LanTransportConfig, RelayClientConfig, RelayTlsMode,
+    SessionId, TaskId, UserId, UserIdentity,
 };
 use axon_svc_im::ImService;
 use axon_svc_remote::{
@@ -80,6 +83,27 @@ enum Commands {
         #[command(subcommand)]
         action: DeviceCommands,
     },
+    #[command(about = "LAN discovery and hybrid path inspection")]
+    Lan {
+        #[command(subcommand)]
+        action: LanCommands,
+    },
+    #[command(about = "Launch interactive cross-platform TUI (Chat, Terminal, Agent, Approvals)")]
+    Tui {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, help = "Optional default target host DeviceID (Base32)")]
+        host: Option<String>,
+        #[arg(
+            long = "contact",
+            help = "Contact card TOML to load into IM (repeatable)"
+        )]
+        contacts: Vec<PathBuf>,
+        #[arg(long, default_value = "opencode-acp", help = "Default remote agent ID")]
+        agent: String,
+        #[arg(long, help = "Optional default workspace directory path on host")]
+        workspace: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -110,6 +134,27 @@ struct ConnectArgs {
     invite: Option<String>,
     #[arg(long, help = "Optional persistent encrypted SQLite database path")]
     db: Option<PathBuf>,
+    #[arg(
+        long,
+        default_value = "0.0.0.0:0",
+        help = "LAN direct listener address (ip:port)"
+    )]
+    lan_listen: SocketAddr,
+    #[arg(
+        long,
+        help = "Disable mDNS _axon._tcp.local. discovery and advertisement"
+    )]
+    no_mdns: bool,
+    #[arg(
+        long = "lan-peer",
+        help = "Static LAN peer candidate formatted as <DEVICE_ID>=<IP:PORT> (repeatable)"
+    )]
+    lan_peers: Vec<String>,
+    #[arg(
+        long,
+        help = "Relay-only mode (disable LAN listener, mDNS, and direct probes)"
+    )]
+    relay_only: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -264,6 +309,8 @@ enum AgentCommands {
         prompt: String,
         #[arg(long, help = "Optional workspace directory path on host")]
         workspace: Option<String>,
+        #[arg(long, help = "Optional model ID override (provider/model)")]
+        model: Option<String>,
         #[arg(long, help = "Optional bound terminal SessionID (Base32)")]
         session: Option<String>,
         #[arg(
@@ -299,6 +346,32 @@ enum DeviceCommands {
         #[arg(long = "notify-host", help = "Host DeviceID(s) to notify directly")]
         notify_hosts: Vec<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum LanCommands {
+    #[command(about = "Browse _axon._tcp.local. mDNS peers on the local network")]
+    Discover {
+        #[command(flatten)]
+        conn: ConnectArgs,
+        #[arg(long, default_value_t = 3, help = "Seconds to listen for mDNS peers")]
+        wait_secs: u64,
+    },
+}
+
+fn parse_lan_peer_spec(spec: &str) -> Result<(DeviceId, SocketAddr)> {
+    let (did_str, addr_str) = spec
+        .split_once('=')
+        .ok_or_else(|| anyhow!("invalid --lan-peer '{spec}': expected <DEVICE_ID>=<IP:PORT>"))?;
+    let did: DeviceId = did_str
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid DeviceID in --lan-peer '{spec}'"))?;
+    let addr: SocketAddr = addr_str
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid SocketAddr in --lan-peer '{spec}'"))?;
+    Ok((did, addr))
 }
 
 fn parse_hex_32(label: &str, hex: &str) -> Result<[u8; 32]> {
@@ -341,8 +414,21 @@ async fn connect_node(conn: &ConnectArgs) -> Result<AxonNode> {
         relay_cfg.expected_relay_pub_key = Some(parse_hex_32("relay-pubkey", pk)?);
     }
 
+    let mut static_peers = Vec::with_capacity(conn.lan_peers.len());
+    for spec in &conn.lan_peers {
+        static_peers.push(parse_lan_peer_spec(spec)?);
+    }
+
     let mut node_cfg = AxonNodeConfig::new(relay_cfg);
     node_cfg.storage_path = conn.db.clone();
+    node_cfg.lan = Some(LanTransportConfig {
+        listen_addr: conn.lan_listen,
+        listen_enabled: !conn.relay_only,
+        relay_only: conn.relay_only,
+        enable_mdns: !conn.no_mdns && !conn.relay_only,
+        static_peers,
+        ..Default::default()
+    });
 
     let acl = AclPolicy::new_default_deny(identity.user_id());
     let node = AxonNode::start(identity, acl, node_cfg)?;
@@ -671,9 +757,24 @@ async fn main() -> Result<()> {
                 let agents = client.list_agents(host_id).await?;
                 for a in agents {
                     println!(
-                        "{}  name=\"{}\"  version={}  available={}  active={}",
-                        a.agent_id, a.name, a.version, a.available, a.active_tasks
+                        "{}  name=\"{}\"  version={}  available={}  active={}  default_model={}",
+                        a.agent_id,
+                        a.name,
+                        a.version,
+                        a.available,
+                        a.active_tasks,
+                        a.default_model.as_deref().unwrap_or("-")
                     );
+                    if let Some(models) = a.models {
+                        if !models.is_empty() {
+                            println!("  models: {}", models.join(", "));
+                        }
+                    }
+                    if let Some(workspaces) = a.workspaces {
+                        if !workspaces.is_empty() {
+                            println!("  workspaces: {}", workspaces.join(", "));
+                        }
+                    }
                 }
                 node.shutdown();
             }
@@ -683,6 +784,7 @@ async fn main() -> Result<()> {
                 agent,
                 prompt,
                 workspace,
+                model,
                 session,
                 timeout_secs,
             } => {
@@ -704,7 +806,7 @@ async fn main() -> Result<()> {
                             prompt,
                             workspace,
                             session_id,
-                            model: None,
+                            model,
                         },
                     )
                     .await?;
@@ -810,6 +912,61 @@ async fn main() -> Result<()> {
                 node.shutdown();
             }
         },
+        Commands::Lan { action } => match action {
+            LanCommands::Discover { conn, wait_secs } => {
+                let node = connect_node(&conn).await?;
+                println!(
+                    "Local device={} lan_listen={:?} relay_only={}",
+                    node.device_id(),
+                    node.lan_local_addr(),
+                    node.is_relay_only()
+                );
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                let peers = node.discovered_lan_peers();
+                if peers.is_empty() {
+                    println!("No _axon._tcp.local. peers discovered within {wait_secs}s.");
+                } else {
+                    for p in peers {
+                        let path = node.active_path(p.device_id);
+                        println!(
+                            "  device={}  uidh={}  addrs={:?}  active_path={:?}",
+                            p.device_id, p.user_id_hash_hex, p.addrs, path.kind
+                        );
+                    }
+                }
+                node.shutdown();
+            }
+        },
+        Commands::Tui {
+            conn,
+            host,
+            contacts,
+            agent,
+            workspace,
+        } => {
+            let default_host = match host {
+                Some(h) => Some(h.parse::<DeviceId>().context("parse --host DeviceID")?),
+                None => None,
+            };
+            let node = connect_node(&conn).await?;
+            let im = ImService::start(node.clone())?;
+            for card_path in contacts {
+                let card = ContactCard::load_from_file(&card_path)?;
+                let (peer_pub, cert) = card.decode_verified()?;
+                let _ = im.add_friend_contact(peer_pub, cert, card.display_name, None);
+            }
+            let term_client = RemoteTerminalClient::new(node.clone());
+            let agent_client = RemoteAgentClient::new(node.clone());
+            let _ = node.drain_mailbox(Duration::from_secs(3)).await;
+            let cfg = tui::TuiConfig {
+                default_host,
+                default_agent: agent,
+                default_workspace: workspace,
+            };
+            let res = tui::run_tui(node.clone(), im, term_client, agent_client, cfg).await;
+            node.shutdown();
+            res?;
+        }
     }
 
     Ok(())

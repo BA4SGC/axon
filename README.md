@@ -12,10 +12,13 @@
 
 ## 仓库状态
 
-当前处于 **Phase 1 与 Phase 2 均已完成本机及公网云服务器全量验收（`dev` 分支）**：
+当前处于 **Phase 1 ~ Phase 4 已全量验收，Phase 5（Android 客户端与移动网络适配）主体完成并通过真机内网闭环验收（`dev` 分支，待下一轮真机 5G 外网复测后合入 `main`）**：
 
 - **Phase 1**：7 层 Cargo Workspace、分层依赖与零注释 CI 守卫、`axon-wire`（Golden Test Vectors）、`axon-crypto`（显式 Nonce Noise + RFC 6479 防重放）、`axon-relay-core` / `axon-relay`（TLS 1.3 + `--data-dir` 持久化）、`axon-transport`、`axon-core`、`axon-svc-remote`（`tmux` 重启自动重挂 + 原生 PTY 回退）、`axond` 与 `axon` CLI。
-- **Phase 2**：`ADR-0005` 离线 `Noise_X` + 签名预密钥（`SPK`/`OTPK`）端到端封装定稿、云中继 SQLite 持久化离线密文信箱（`MAILBOX_PULL`/`MAILBOX_ACK`）、客户端 `ChaCha20-Poly1305` 列级加密 SQLite 与 `msg_id` 幂等去重、`axon-svc-im`（好友安全码、TOFU 防公钥篡改、单聊、成对加密群聊、回执）、`axon-svc-remote` 的 OpenCode v2.5.1（ACP JSON-RPC + CLI JSON）Agent 集成、超时默认拒绝（Fail-Closed）结构化工具审批与人工接管抢占联动。
+- **Phase 2**：`ADR-0005` 离线 `Noise_X` + 签名预密钥（`SPK`/`OTPK`）端到端封装定稿、云中继 SQLite 持久化离线密文信箱（`MAILBOX_PULL`/`MAILBOX_ACK`）、客户端 `ChaCha20-Poly1305` 列级加密 SQLite 与 `msg_id` 幂等去重、`axon-svc-im`（好友安全码、TOFU 防公钥篡改、单聊、成对加密群聊、回执）、`axon-svc-remote` 的 OpenCode v2.5.1（ACP JSON-RPC + CLI JSON，支持动态模型探测、工作目录列表与默认 `glm-5.3-flash` 快速响应）Agent 集成、超时默认拒绝（Fail-Closed）结构化工具审批与人工接管抢占联动。
+- **Phase 3**：`LAN_HANDSHAKE (0x20)` / `LAN_TRANSPORT (0x21)` 线协议与测试向量、`_axon._tcp.local.` mDNS 广播与发现、静态内网 IP 回退、`--relay-only` 一键仅中继切换、双路径独立 `session_epoch` 与确定性 Tie-Breaker 热切换（Relay ↔ LAN Direct 无缝切升/降级、伪造 `DeviceID` 握手拒绝并拉黑 60s）、客户端 P3 令牌整形 + `BUSY` 退避（3Mbps 饱和压测下 P1 中位延迟保持顺畅交互），以及跨平台 `ratatui` + `crossterm` 四视图 TUI（`Chat` / `Terminal` / `Agent` / `Approvals`）。
+- **Phase 4**：`L5: axon-sdk-ffi` 稳定 C ABI 动态/静态库（`libaxon.so` / `libaxon.a` / `axon.dll` / `axon.lib`）、`cbindgen` 自动生成零注释单一头文件 `sdk/include/axon.h`（带 `./scripts/check-sdk-header.sh` 一致性门禁）、零 Panic 逃逸边界、宿主日志回调、Poll 与专用无锁派发线程 Callback 双模式事件总线、Linux/Windows CI 构建流水线，以及纯 C11（`sdk/examples/c_smoke.c`，经 ASan/LSan 零泄漏实测）与 Python `ctypes`（`sdk/examples/python_smoke.py`）完整接入示例。
+- **Phase 5**：纯命令行 Android 工具链构建的 Termux `aarch64` 二进制（`scripts/build-android-termux.sh`）、`L5: axon-android-jni`（`libaxon_android.so`）与 Jetpack Compose 原生 Android App（`apps/android`，`scripts/build-android-apk.sh`），支持 Android Keystore AES-256-GCM 密钥库、前台服务与开机自启保活、Wi-Fi ↔ 5G 快切与取消安全帧读取/会话自愈、多主机管理与 mDNS 发现、VT100 终端与键盘自适应视口、按主机持久化的 OpenCode 模型/工作目录点选与审批卡片。
 
 ### 快速构建与验证
 
@@ -24,9 +27,29 @@
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/check-layering.sh
+./scripts/check-sdk-header.sh
 
-cargo build --workspace --bins
+cargo build --workspace
 cargo test --workspace
+```
+
+### Android Termux 二进制与原生 APK 构建（纯命令行）
+
+```bash
+./scripts/build-android-termux.sh
+./scripts/build-android-apk.sh
+```
+
+### C ABI SDK（C11 & Python）编译与运行示例
+
+```bash
+cargo build --release -p axon-sdk-ffi
+
+gcc -std=c11 -Wall -Wextra -Werror -I sdk/include sdk/examples/c_smoke.c \
+  -L target/release -Wl,-rpath,"$(pwd)/target/release" -laxon -o /tmp/axon_c_smoke
+/tmp/axon_c_smoke
+
+AXON_LIB_PATH="$(pwd)/target/release/libaxon.so" python3 sdk/examples/python_smoke.py
 ```
 
 ### 本机三端实跑示例
@@ -55,6 +78,15 @@ cargo run --bin axon -- im send \
   --identity ./runtime/client.toml --db ./runtime/client.db --relay 127.0.0.1:7443 \
   --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> \
   --contact ./runtime/peer.contact.toml --text "hello offline"
+
+cargo run --bin axon -- lan discover \
+  --identity ./runtime/client.toml --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex>
+
+cargo run --bin axon -- tui \
+  --identity ./runtime/client.toml --db ./runtime/client.db --relay 127.0.0.1:7443 \
+  --spki-pin <tls_spki_sha256_hex> --relay-pubkey <relay_pub_key_hex> \
+  --host <HOST_DEVICE_ID> --contact ./runtime/peer.contact.toml
 ```
 
 ## 文档导航

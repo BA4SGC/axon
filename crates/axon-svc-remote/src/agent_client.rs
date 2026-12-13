@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axon_core::{AxonNode, VerifiedIncoming};
+use axon_core::{AxonNode, PathKind, VerifiedIncoming};
 use axon_wire::cbor::{decode_cbor, encode_cbor, extract_req_seq, Decode, Encode};
 use axon_wire::{
     agent_msg, AgentEventStream, AgentInfo, AgentListReq, AgentListResp, AgentPromptAsk,
@@ -150,6 +150,9 @@ impl RemoteAgentClient {
             Err(_) => {
                 if let Ok(mut map) = self.shared.pending_reqs.lock() {
                     map.remove(&seq);
+                }
+                if self.node.active_path(host).kind == PathKind::CloudRelay {
+                    self.node.invalidate_relay_session(host);
                 }
                 Err(RemoteError::Timeout)
             }

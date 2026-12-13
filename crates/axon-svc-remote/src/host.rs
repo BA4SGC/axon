@@ -409,22 +409,24 @@ impl RemoteHostService {
             map.insert(session_id, managed);
         }
 
-        let svc_pump = self.clone();
-        tokio::spawn(async move {
-            svc_pump.pump_pty_output(session_id, output_rx).await;
-        });
-
         let resp = TermCreateResp {
             req_seq: inc.packet.seq,
             session: info,
             granted_mode: granted.as_u8(),
         };
-        self.send_ok_resp(
+        let send_res = self.send_ok_resp(
             inc.sender_device_id,
             term_msg::TERM_CREATE,
             &resp,
             Priority::P0,
-        )
+        );
+
+        let svc_pump = self.clone();
+        tokio::spawn(async move {
+            svc_pump.pump_pty_output(session_id, output_rx).await;
+        });
+
+        send_res
     }
 
     fn handle_attach(&self, inc: &VerifiedIncoming) -> Result<(), RemoteError> {

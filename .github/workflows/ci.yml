@@ -11,7 +11,7 @@ env:
 
 jobs:
   check-and-test:
-    name: Build, Layering Guard & Tests (Linux)
+    name: Build, Layering Guard, SDK C/Python & Tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -25,7 +25,7 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Enforce zero comments in code and scripts
+      - name: Enforce zero comments in code, headers and scripts
         run: ./scripts/check-no-comments.sh
 
       - name: Check formatting
@@ -37,8 +37,68 @@ jobs:
       - name: Enforce 7-layer dependency whitelist
         run: ./scripts/check-layering.sh
 
-      - name: Build all binaries
-        run: cargo build --workspace --bins
+      - name: Verify sdk/include/axon.h matches cbindgen output
+        run: ./scripts/check-sdk-header.sh
 
-      - name: Run workspace unit & E2E tests
+      - name: Build all binaries and C ABI SDK libraries
+        run: cargo build --workspace
+
+      - name: Run workspace unit, SDK C/ASan/LSan/Python & E2E tests
         run: cargo test --workspace
+
+  build-sdk-windows:
+    name: Build C ABI SDK (Windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build axon-sdk-ffi dynamic and static libraries
+        run: cargo build --release -p axon-sdk-ffi
+
+      - name: Verify Windows SDK artifacts and Python ctypes smoke
+        shell: pwsh
+        run: |
+          if (!(Test-Path target\release\axon.dll)) { throw "Missing target\release\axon.dll" }
+          if (!(Test-Path target\release\axon.dll.lib)) { throw "Missing target\release\axon.dll.lib" }
+          if (!(Test-Path target\release\axon.lib)) { throw "Missing target\release\axon.lib" }
+          $env:AXON_LIB_PATH = (Resolve-Path target\release\axon.dll).Path
+          python sdk\examples\python_smoke.py
+
+      - name: Upload Windows SDK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: axon-sdk-windows-x86_64
+          path: |
+            sdk/include/axon.h
+            target/release/axon.dll
+            target/release/axon.dll.lib
+            target/release/axon.lib
+
+  test-android-jvm:
+    name: Android Kotlin JVM Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Run Android debug unit tests
+        working-directory: apps/android
+        run: gradle testDebugUnitTest

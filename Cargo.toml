@@ -8,6 +8,8 @@ members = [
     "crates/axon-core",
     "crates/axon-svc-im",
     "crates/axon-svc-remote",
+    "crates/axon-sdk-ffi",
+    "crates/axon-android-jni",
     "apps/axon-relay",
     "apps/axond",
     "apps/axon-cli",
@@ -28,6 +30,7 @@ axon-relay-core = { path = "crates/axon-relay-core" }
 axon-core = { path = "crates/axon-core" }
 axon-svc-im = { path = "crates/axon-svc-im" }
 axon-svc-remote = { path = "crates/axon-svc-remote" }
+axon-sdk-ffi = { path = "crates/axon-sdk-ffi" }
 
 minicbor = { version = "2.3", features = ["std", "derive"] }
 data-encoding = "2.11"
@@ -63,6 +66,10 @@ rcgen = "0.14"
 portable-pty = "0.9"
 clap = { version = "4.6", features = ["derive"] }
 crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "underline-color", "all-widgets"] }
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 
 proptest = "1.12"
 tempfile = "3.27"
+cbindgen = "0.29"
+jni = "0.21"

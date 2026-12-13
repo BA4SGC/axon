@@ -1,7 +1,7 @@
 # 09 分阶段演进路线图与验收标准
 
 - **状态**：Living v1.0
-- **最后更新**：2026-12-12
+- **最后更新**：2026-12-13
 
 Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原则拆分为 8 个阶段。**上一阶段未通过验收标准，不铺开下一阶段的主体编码。**
 
@@ -13,9 +13,9 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
 | **Phase 0** | 备用逃生通道落地 | 建立独立的 SSH 反向隧道 + tmux，立即满足外地连家并永久保留作逃生口 | 按需并行 |
 | **Phase 1** | 核心传输与远程终端闭环 | `axon-wire`、`axon-crypto`（显式 Nonce Noise）、`axon-relay`、`axond`、`axon` CLI 跑通加密远程终端 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
 | **Phase 2** | 离线信箱、多用户 IM 与 Agent 桥接 | 关闭 ADR-0005、实测 OpenCode 接口，交付离线信箱、多用户单聊/群聊、OpenCode 任务与审批 | **已完成验收（本机 + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
-| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | 下一阶段 |
-| **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | 未开始 |
-| **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、终端、审批卡片） | 未开始 |
+| **Phase 3** | 混合组网（mDNS 直连）与 TUI | 内网发现与直连热切换、3Mbps QoS 压测验证、Linux/Windows 双视图 TUI | **已完成验收（本机 + 真实 mDNS + 3Mbps QoS + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 4** | 稳定 C ABI SDK 交付 | `axon-sdk-ffi`、`axon.h`、Linux/Windows 静态动态库与 C/Python 集成示例 | **已完成验收（本机 + ASan/LSan 零泄漏 + C/Python + 公网云中继实机闭环全绿，`dev` 分支待合入 `main`）** |
+| **Phase 5** | Android 客户端 | Termux 命令行验证 + 原生 Kotlin/JNI App（前台服务保活、聊天、多主机终端、AI Agent 模型/目录与审批卡片） | **主体完成（Termux 二进制 + 原生 Android APK + 真机内网闭环验收通过；Wi-Fi ↔ 5G 帧流可取消安全/会话自愈/网络回调修复已合入 `dev`，待下一轮外网复测）** |
 | **Phase 6** | 桌面 GUI、文件传输与安全加固 | 桌面图形端、带流控断点续传文件、全面模糊测试、系统密钥库与安全审计 | 未开始 |
 
 ---
@@ -70,7 +70,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   2. 外网通过 `axon` 给家中 OpenCode 提交任务，流式收到输出；遇到敏感工具审批可交互批准/拒绝，超时自动拒绝；
   3. Agent 运行期间新挂载客户端默认只读，显式接管后 Agent 暂停且人工获得写锁。
 
-### Phase 3：局域网 mDNS 发现、混合选路与跨平台 TUI
+### Phase 3：局域网 mDNS 发现、混合选路与跨平台 TUI（已完成验收）
 - **交付物**：
   - `axon-transport` 的 `_axon._tcp.local.` mDNS 广播/发现、静态内网 IP 回退、LAN 直连 Noise 握手、Path Manager 热切换（Relay ↔ LAN）；
   - 3Mbps 模拟带宽（如 `tc netem`）下的 P0~P3 QoS 压测验证；
@@ -80,7 +80,7 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   2. 局域网伪造同 `DeviceID` 的恶意 mDNS 节点，客户端直连握手因公钥校验失败拒绝连接；
   3. 3Mbps 模拟环境下 P3 跑满时，P1 终端按键回显中位延迟仍保持顺畅交互。
 
-### Phase 4：稳定 C ABI SDK 交付
+### Phase 4：稳定 C ABI SDK 交付（已完成验收）
 - **交付物**：
   - `axon-sdk-ffi`、`cbindgen` 生成 `sdk/include/axon.h`；
   - Linux 与 Windows 静态/动态库构建流水线；
@@ -90,12 +90,14 @@ Axon 按“**先可用、再好用、先打通闭环、再扩平台**”的原�
   2. ASan / LSan 检测零内存泄漏、零越界；空指针与非法参数安全返回错误码；
   3. CI 自动校验 `axon.h` 与代码一致。
 
-### Phase 5：Android 客户端
+### Phase 5：Android 客户端（主体完成，内网真机验收通过，待外网 5G 复测）
 - **交付物**：
-  - 里程碑 5a：交叉编译 `axon` 在 Android Termux 运行，第一时间验证移动网络切换；
-  - 里程碑 5b：原生 Android App（Kotlin UI + Android Keystore + 前台服务 + JNI 调用 `libaxon_android.so`），覆盖好友/群聊、远程终端、Agent 任务与审批卡片。
+  - 里程碑 5a：交叉编译 `axon`（`scripts/build-android-termux.sh`，`aarch64-linux-android`）用于 Android Termux 命令行验证；
+  - 里程碑 5b：L5 `axon-android-jni`（`libaxon_android.so`）+ 原生 Kotlin / Jetpack Compose Android App（`apps/android`，`scripts/build-android-apk.sh`），包含 Android Keystore AES-256-GCM 密钥保险库、`AxonForegroundService` + `BootCompletedReceiver` 自动保活与息屏降频、QQ 风格四栏界面（消息/单聊/群聊、多主机与 mDNS 发现 + VT100 终端 + IME 自适应视口、按主机持久化的 OpenCode AI 聊天与模型/工作目录点选及结构化审批卡片、我的与安全设置）；
+  - 端到端移动网络验收测试 `tests/e2e/tests/phase5_mobile_e2e.rs`（Wi-Fi ↔ 5G 快切恢复、被杀后离线信箱零丢包补齐、主机重启后中继会话自动自愈）与 Android JVM 单元测试。
 - **验收标准**：
-  - Wi-Fi ↔ 5G 切换后 5 秒内恢复会话；
+  - 真机局域网直连（Ubuntu `axond` + ARM64 RK3566 `axond`）、多主机切换、远程终端只读/接管、OpenCode `glm-5.3-flash` 模型与工作目录选择、ACL 默认拒绝与离线信箱已实机通过；
+  - Wi-Fi ↔ 5G 切换后 5 秒内恢复会话（已定位并修复 `OuterFrameReader` 非取消安全、Android `onLost` 后吞掉 `onAvailable` 与陈旧中继会话自愈问题，待下一轮真机 5G 复测收口）；
   - 前台服务开启时稳定收到消息与审批提醒；App 被杀后重启可完整拉取离线信箱。
 
 ### Phase 6：桌面 GUI、文件传输完善与安全加固

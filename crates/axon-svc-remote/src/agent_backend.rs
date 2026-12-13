@@ -11,10 +11,12 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::RemoteError;
+
+pub const DEFAULT_PREFERRED_OPENCODE_MODEL: &str = "zhipuai-coding-plan/glm-5.3-flash";
 
 #[derive(Debug, Clone)]
 pub struct AgentTaskRequest {
@@ -84,24 +86,88 @@ pub fn probe_opencode_version(bin: &str) -> Option<String> {
     }
 }
 
+pub fn probe_opencode_models(bin: &str) -> Vec<String> {
+    let Ok(out) = std::process::Command::new(bin).arg("models").output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut models = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || !line.contains('/') || line.chars().any(char::is_whitespace) {
+            continue;
+        }
+        if !models.iter().any(|m| m == line) {
+            models.push(line.to_string());
+        }
+        if models.len() >= 64 {
+            break;
+        }
+    }
+    models
+}
+
+pub fn resolve_default_model(
+    configured: Option<&str>,
+    available_models: &[String],
+) -> Option<String> {
+    if let Some(m) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(m.to_string());
+    }
+    if available_models
+        .iter()
+        .any(|m| m == DEFAULT_PREFERRED_OPENCODE_MODEL)
+    {
+        return Some(DEFAULT_PREFERRED_OPENCODE_MODEL.to_string());
+    }
+    if let Some(found) = available_models
+        .iter()
+        .find(|m| m.ends_with("/glm-5.3-flash"))
+    {
+        return Some(found.clone());
+    }
+    None
+}
+
 pub struct OpenCodeAcpBackend {
     agent_id: String,
     bin_path: String,
     version: String,
     available: bool,
+    models: Vec<String>,
+    default_model: Option<String>,
     active_tasks: Arc<AtomicU32>,
     default_prompt_timeout_sec: u32,
 }
 
 impl OpenCodeAcpBackend {
     pub fn detect(default_prompt_timeout_sec: u32) -> Self {
+        Self::detect_with_default_model(default_prompt_timeout_sec, None)
+    }
+
+    pub fn detect_with_default_model(
+        default_prompt_timeout_sec: u32,
+        configured_default_model: Option<String>,
+    ) -> Self {
         let bin_path = "opencode".to_string();
         let version = probe_opencode_version(&bin_path);
+        let available = version.is_some();
+        let models = if available {
+            probe_opencode_models(&bin_path)
+        } else {
+            Vec::new()
+        };
+        let default_model = resolve_default_model(configured_default_model.as_deref(), &models);
         Self {
             agent_id: "opencode-acp".to_string(),
             bin_path,
-            available: version.is_some(),
+            available,
             version: version.unwrap_or_else(|| "unavailable".to_string()),
+            models,
+            default_model,
             active_tasks: Arc::new(AtomicU32::new(0)),
             default_prompt_timeout_sec,
         }
@@ -117,6 +183,13 @@ impl AgentBackend for OpenCodeAcpBackend {
             version: self.version.clone(),
             available: self.available,
             active_tasks: self.active_tasks.load(Ordering::Relaxed),
+            models: if self.models.is_empty() {
+                None
+            } else {
+                Some(self.models.clone())
+            },
+            default_model: self.default_model.clone(),
+            workspaces: None,
         }
     }
 
@@ -156,6 +229,13 @@ impl AgentBackend for OpenCodeAcpBackend {
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
         let active = Arc::clone(&self.active_tasks);
         let prompt_timeout = self.default_prompt_timeout_sec;
+        let effective_model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.default_model.clone());
         active.fetch_add(1, Ordering::Relaxed);
 
         let cwd_str = req
@@ -195,10 +275,13 @@ impl AgentBackend for OpenCodeAcpBackend {
                 return;
             }
 
+            let mut waiting_model_set = false;
             let mut prompt_sent = false;
+            let mut finished = false;
             loop {
                 tokio::select! {
                     _ = &mut cancel_rx => {
+                        finished = true;
                         if let Some(ref sid) = session_id {
                             let cancel_msg = json!({
                                 "jsonrpc": "2.0",
@@ -237,18 +320,34 @@ impl AgentBackend for OpenCodeAcpBackend {
                         if val.get("id").and_then(Value::as_i64) == Some(2) {
                             if let Some(sid) = val.pointer("/result/sessionId").and_then(Value::as_str) {
                                 session_id = Some(sid.to_string());
-                                let prompt_msg = json!({
-                                    "jsonrpc": "2.0",
-                                    "id": 3,
-                                    "method": "session/prompt",
-                                    "params": {
-                                        "sessionId": sid,
-                                        "prompt": [{ "type": "text", "text": req.prompt }]
-                                    }
-                                });
-                                let _ = write_json_line(&mut stdin, &prompt_msg).await;
-                                prompt_sent = true;
+                                if let Some(ref model_id) = effective_model {
+                                    let set_model = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": 3,
+                                        "method": "session/set_config_option",
+                                        "params": {
+                                            "sessionId": sid,
+                                            "configId": "model",
+                                            "value": model_id
+                                        }
+                                    });
+                                    let _ = write_json_line(&mut stdin, &set_model).await;
+                                    waiting_model_set = true;
+                                } else {
+                                    let prompt_msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": 4,
+                                        "method": "session/prompt",
+                                        "params": {
+                                            "sessionId": sid,
+                                            "prompt": [{ "type": "text", "text": req.prompt }]
+                                        }
+                                    });
+                                    let _ = write_json_line(&mut stdin, &prompt_msg).await;
+                                    prompt_sent = true;
+                                }
                             } else {
+                                finished = true;
                                 let _ = event_tx.send(AgentBackendEvent::Stream {
                                     kind: AgentEventKind::Failed,
                                     text: format!("ACP session/new failed: {val}"),
@@ -259,7 +358,29 @@ impl AgentBackend for OpenCodeAcpBackend {
                             continue;
                         }
 
-                        if prompt_sent && val.get("id").and_then(Value::as_i64) == Some(3) {
+                        if waiting_model_set && val.get("id").and_then(Value::as_i64) == Some(3) {
+                            waiting_model_set = false;
+                            if let Some(err) = val.get("error") {
+                                warn!(error = %err, model = ?effective_model, "ACP session/set_config_option failed; continuing with session default model");
+                            }
+                            if let Some(ref sid) = session_id {
+                                let prompt_msg = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 4,
+                                    "method": "session/prompt",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "prompt": [{ "type": "text", "text": req.prompt }]
+                                    }
+                                });
+                                let _ = write_json_line(&mut stdin, &prompt_msg).await;
+                                prompt_sent = true;
+                            }
+                            continue;
+                        }
+
+                        if prompt_sent && val.get("id").and_then(Value::as_i64) == Some(4) {
+                            finished = true;
                             if val.get("error").is_some() {
                                 let _ = event_tx.send(AgentBackendEvent::Stream {
                                     kind: AgentEventKind::Failed,
@@ -324,8 +445,23 @@ impl AgentBackend for OpenCodeAcpBackend {
                 }
             }
 
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            if !finished {
+                let status = child.wait().await;
+                let msg = match status {
+                    Ok(s) => format!("opencode acp exited unexpectedly ({s})"),
+                    Err(e) => format!("opencode acp process error: {e}"),
+                };
+                let _ = event_tx
+                    .send(AgentBackendEvent::Stream {
+                        kind: AgentEventKind::Failed,
+                        text: msg,
+                        tool_name: None,
+                    })
+                    .await;
+            } else {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
             active.fetch_sub(1, Ordering::Relaxed);
         });
 
@@ -338,18 +474,33 @@ pub struct OpenCodeCliBackend {
     bin_path: String,
     version: String,
     available: bool,
+    models: Vec<String>,
+    default_model: Option<String>,
     active_tasks: Arc<AtomicU32>,
 }
 
 impl OpenCodeCliBackend {
     pub fn detect() -> Self {
+        Self::detect_with_default_model(None)
+    }
+
+    pub fn detect_with_default_model(configured_default_model: Option<String>) -> Self {
         let bin_path = "opencode".to_string();
         let version = probe_opencode_version(&bin_path);
+        let available = version.is_some();
+        let models = if available {
+            probe_opencode_models(&bin_path)
+        } else {
+            Vec::new()
+        };
+        let default_model = resolve_default_model(configured_default_model.as_deref(), &models);
         Self {
             agent_id: "opencode-cli".to_string(),
             bin_path,
-            available: version.is_some(),
+            available,
             version: version.unwrap_or_else(|| "unavailable".to_string()),
+            models,
+            default_model,
             active_tasks: Arc::new(AtomicU32::new(0)),
         }
     }
@@ -364,6 +515,13 @@ impl AgentBackend for OpenCodeCliBackend {
             version: self.version.clone(),
             available: self.available,
             active_tasks: self.active_tasks.load(Ordering::Relaxed),
+            models: if self.models.is_empty() {
+                None
+            } else {
+                Some(self.models.clone())
+            },
+            default_model: self.default_model.clone(),
+            workspaces: None,
         }
     }
 
@@ -377,9 +535,17 @@ impl AgentBackend for OpenCodeCliBackend {
                 "opencode binary not found on PATH".to_string(),
             ));
         }
+        let effective_model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.default_model.clone());
+
         let mut cmd = Command::new(&self.bin_path);
         cmd.args(["run", "--format", "json", "--thinking"]);
-        if let Some(ref model) = req.model {
+        if let Some(ref model) = effective_model {
             cmd.args(["--model", model]);
         }
         cmd.arg(&req.prompt)
@@ -420,20 +586,24 @@ impl AgentBackend for OpenCodeCliBackend {
                         let Ok(Some(line)) = line_res else {
                             break;
                         };
-                        let text = match serde_json::from_str::<Value>(&line) {
-                            Ok(val) => val
-                                .pointer("/part/text")
-                                .or_else(|| val.get("text"))
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or(line),
-                            Err(_) => line,
+                        let parsed = match serde_json::from_str::<Value>(&line) {
+                            Ok(val) => parse_cli_json_line(&val),
+                            Err(_) => {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some((AgentEventKind::TextDelta, line, None))
+                                }
+                            }
                         };
-                        let _ = event_tx.send(AgentBackendEvent::Stream {
-                            kind: AgentEventKind::TextDelta,
-                            text,
-                            tool_name: None,
-                        }).await;
+                        if let Some((kind, text, tool_name)) = parsed {
+                            let _ = event_tx.send(AgentBackendEvent::Stream {
+                                kind,
+                                text,
+                                tool_name,
+                            }).await;
+                        }
                     }
                 }
             }
@@ -493,6 +663,9 @@ impl AgentBackend for ScriptedAgentBackend {
             version: "1.0.0".to_string(),
             available: true,
             active_tasks: self.active_tasks.load(Ordering::Relaxed),
+            models: None,
+            default_model: None,
+            workspaces: None,
         }
     }
 
@@ -636,6 +809,20 @@ async fn write_json_line(
     stdin.flush().await
 }
 
+fn summarize_tool_input(raw: Option<&Value>) -> Option<String> {
+    let v = raw?;
+    for key in ["command", "path", "pattern", "query", "url"] {
+        if let Some(s) = v.get(key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                let preview: String = trimmed.chars().take(120).collect();
+                return Some(preview);
+            }
+        }
+    }
+    None
+}
+
 fn parse_acp_update(val: &Value) -> Option<(AgentEventKind, String, Option<String>)> {
     let update = val.pointer("/params/update")?;
     let kind_str = update.get("sessionUpdate").and_then(Value::as_str)?;
@@ -646,6 +833,9 @@ fn parse_acp_update(val: &Value) -> Option<(AgentEventKind, String, Option<Strin
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            if text.is_empty() {
+                return None;
+            }
             Some((AgentEventKind::TextDelta, text, None))
         }
         "agent_thought_chunk" => {
@@ -654,33 +844,125 @@ fn parse_acp_update(val: &Value) -> Option<(AgentEventKind, String, Option<Strin
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            if text.is_empty() {
+                return None;
+            }
             Some((AgentEventKind::ThoughtDelta, text, None))
         }
         "tool_call" => {
             let title = update
                 .get("title")
                 .and_then(Value::as_str)
-                .unwrap_or("tool_call")
-                .to_string();
+                .unwrap_or("tool_call");
+            let detail = summarize_tool_input(update.get("rawInput"));
+            let text = match detail {
+                Some(d) => format!("{title}: {d}"),
+                None => title.to_string(),
+            };
             let tool = update
-                .get("toolCallId")
+                .get("kind")
+                .or_else(|| update.get("title"))
+                .or_else(|| update.get("toolCallId"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            Some((AgentEventKind::ToolCall, title, tool))
+            Some((AgentEventKind::ToolCall, text, tool))
         }
         "tool_call_update" => {
             let status = update
                 .get("status")
                 .and_then(Value::as_str)
-                .unwrap_or("updated")
-                .to_string();
+                .unwrap_or("updated");
+            if status == "pending" || status == "in_progress" {
+                return None;
+            }
             let tool = update
-                .get("toolCallId")
+                .get("title")
+                .or_else(|| update.get("kind"))
+                .or_else(|| update.get("toolCallId"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            Some((AgentEventKind::ToolResult, status, tool))
+            let output_preview = update
+                .pointer("/content/0/content/text")
+                .or_else(|| update.pointer("/content/0/text"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().chars().take(160).collect::<String>())
+                .filter(|s| !s.is_empty());
+            let text = match output_preview {
+                Some(p) => format!("{status}: {p}"),
+                None => status.to_string(),
+            };
+            Some((AgentEventKind::ToolResult, text, tool))
         }
         _ => None,
+    }
+}
+
+fn parse_cli_json_line(val: &Value) -> Option<(AgentEventKind, String, Option<String>)> {
+    let ty = val.get("type").and_then(Value::as_str).unwrap_or("");
+    match ty {
+        "step_start" | "step_finish" => None,
+        "reasoning" => {
+            let text = val
+                .pointer("/part/text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some((AgentEventKind::ThoughtDelta, text, None))
+            }
+        }
+        "text" => {
+            let text = val
+                .pointer("/part/text")
+                .or_else(|| val.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some((AgentEventKind::TextDelta, text, None))
+            }
+        }
+        "tool_use" => {
+            let tool = val
+                .pointer("/part/tool")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let status = val
+                .pointer("/part/state/status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed");
+            let input_summary = summarize_tool_input(val.pointer("/part/state/input"));
+            let text = match input_summary {
+                Some(s) => format!("{status}: {s}"),
+                None => status.to_string(),
+            };
+            Some((AgentEventKind::ToolResult, text, tool))
+        }
+        "error" => {
+            let msg = val
+                .pointer("/error/message")
+                .or_else(|| val.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("opencode error")
+                .to_string();
+            Some((AgentEventKind::Failed, msg, None))
+        }
+        _ => {
+            let text = val
+                .pointer("/part/text")
+                .or_else(|| val.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string)?;
+            if text.is_empty() {
+                None
+            } else {
+                Some((AgentEventKind::TextDelta, text, None))
+            }
+        }
     }
 }
 
@@ -734,4 +1016,50 @@ fn parse_acp_permission(val: &Value) -> (String, String, Vec<PromptOption>) {
         });
     }
     (title, detail, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_preferred_glm_flash_default_model() {
+        let models = vec![
+            "opencode/big-pickle".to_string(),
+            "zhipuai-coding-plan/glm-5.3".to_string(),
+            "zhipuai-coding-plan/glm-5.3-flash".to_string(),
+            "zhipuai-coding-plan/glm-5.4".to_string(),
+        ];
+        assert_eq!(
+            resolve_default_model(None, &models).as_deref(),
+            Some("zhipuai-coding-plan/glm-5.3-flash")
+        );
+        assert_eq!(
+            resolve_default_model(Some("zhipuai-coding-plan/glm-5.4"), &models).as_deref(),
+            Some("zhipuai-coding-plan/glm-5.4")
+        );
+        assert_eq!(resolve_default_model(None, &[]), None);
+    }
+
+    #[test]
+    fn parses_cli_json_events_without_step_noise() {
+        let step_start = json!({"type": "step_start", "part": {"type": "step-start"}});
+        assert!(parse_cli_json_line(&step_start).is_none());
+
+        let reasoning = json!({"type": "reasoning", "part": {"text": "thinking..."}});
+        assert_eq!(
+            parse_cli_json_line(&reasoning),
+            Some((
+                AgentEventKind::ThoughtDelta,
+                "thinking...".to_string(),
+                None
+            ))
+        );
+
+        let text = json!({"type": "text", "part": {"text": "OK"}});
+        assert_eq!(
+            parse_cli_json_line(&text),
+            Some((AgentEventKind::TextDelta, "OK".to_string(), None))
+        );
+    }
 }

@@ -80,6 +80,7 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 | `axon-core` | `axon-wire`、`axon-crypto`、`axon-transport` |
 | `axon-svc-im`、`axon-svc-remote` | `axon-wire`、`axon-crypto`、`axon-core` |
 | `axon-sdk-ffi` | `axon-wire`、`axon-core`、`axon-svc-im`、`axon-svc-remote` |
+| `axon-android-jni` | `axon-sdk-ffi` |
 | `axond`、`axon-cli` | `axon-core`、`axon-svc-im`、`axon-svc-remote` |
 | `axon-relay` | `axon-wire`、`axon-relay-core` |
 
@@ -109,26 +110,29 @@ L0  Wire Protocol            axon-wire      (frames, envelopes, codecs; zero IO,
 ├── README.md
 ├── docs/                         # 设计文档与 ADR（单一事实来源）
 ├── crates/
-│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors（已落地，含 Phase 1/2 向量）
+│   ├── axon-wire/                # L0: 线协议编解码与 Golden Test Vectors（已落地，含 Phase 1/2/3 向量）
 │   ├── axon-crypto/              # L1: 密钥、DeviceCert、Noise 在线显式 Nonce + 离线 Noise_X + 本地存储 AEAD（已落地）
-│   ├── axon-transport/           # L2 (节点侧): TLS 1.3、Relay 客户端、QoS 队列、信箱拉取（已落地）；LAN/mDNS（Phase 3）
+│   ├── axon-transport/           # L2 (节点侧): TLS 1.3、Relay 客户端、QoS 队列 + P3 整形、mDNS、LAN 直连与 Path Manager（已落地）
 │   ├── axon-relay-core/          # L2 (中继侧): 准入、路由表、吊销、配额限流与离线密文信箱（已落地）
-│   ├── axon-core/                # L3: 引擎内核、ACL、在线/离线会话、加密 SQLite 与 msg_id 去重（已落地）
+│   ├── axon-core/                # L3: 引擎内核、ACL、Relay/LAN 双路径独立会话热切、加密 SQLite 与 msg_id 去重（已落地）
 │   ├── axon-svc-im/              # L4: 好友、安全码、单聊、成对群聊与回执（已落地）；文件传输（Phase 6）
 │   ├── axon-svc-remote/          # L4: 终端会话(tmux/PTY)、接管仲裁、OpenCode ACP/CLI 与 Fail-Closed 审批（已落地）
-│   └── axon-sdk-ffi/             # L5: 稳定 C ABI + cbindgen 生成 axon.h（Phase 4）
+│   ├── axon-sdk-ffi/             # L5: 稳定 C ABI (libaxon.so/.a / axon.dll/.lib) + cbindgen 生成 axon.h（已落地）
+│   └── axon-android-jni/         # L5: Android JNI 薄适配层 (libaxon_android.so)，仅依赖 axon-sdk-ffi（Phase 5）
 ├── apps/
 │   ├── axon-relay/               # L6: 云中继二进制 (axon-relay，含 SQLite 持久化并已部署云端验证)
-│   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent 已落地)
-│   ├── axon-cli/                 # L6: CLI 客户端二进制 (axon，term/im/agent/device 已落地；TUI Phase 3)
-│   ├── android/                  # L6: Kotlin + JNI 客户端（Phase 5）
+│   ├── axond/                    # L6: 主机守护进程二进制 (axond，RemoteTerminal + RemoteAgent + LAN/mDNS 已落地)
+│   ├── axon-cli/                 # L6: CLI & 跨平台 ratatui 四视图 TUI 客户端二进制 (axon，已落地)
+│   ├── android/                  # L6: 原生 Kotlin + Jetpack Compose + 前台服务 + Keystore 客户端（Phase 5）
 │   └── desktop/                  # L6: 桌面 GUI 客户端（Phase 6）
 ├── sdk/
-│   ├── include/                  # 生成的 C 头文件 (axon.h，Phase 4)
-│   └── examples/                 # C / Python / Kotlin 接入示例（Phase 4）
+│   ├── include/                  # 自动生成的零注释 C/C++ 头文件 (axon.h，已落地)
+│   └── examples/                 # C11 (c_smoke.c) 与 Python ctypes (python_smoke.py) 接入示例（已落地）
 ├── scripts/
 │   ├── check-layering.sh         # 自动校验 7 层依赖白名单
-│   └── check-no-comments.sh      # 自动校验全仓源码/测试/脚本零注释
+│   ├── check-no-comments.sh      # 自动校验全仓源码/头文件/测试/脚本零注释
+│   ├── gen-sdk-header.sh         # 通过 cbindgen 重新生成 sdk/include/axon.h
+│   └── check-sdk-header.sh       # 自动校验 sdk/include/axon.h 与代码一致
 ├── tests/
 │   └── e2e/                      # 本机拉起 axon-relay + axond + axon 的全链路集成测试（已落地）
 └── fuzz/                         # cargo-fuzz 目标（Phase 6）
